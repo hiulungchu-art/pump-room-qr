@@ -1,0 +1,597 @@
+/* ==========================================================================
+   三頁 A4 橫向 PDF 報表樣式（完全對齊原 PDF 排版，零縮放發糊）
+   A4 Landscape = 297mm × 210mm；列印邊界 5mm => 內容區 287mm × 199mm
+   ========================================================================== */
+
+.report-settings-wrap {
+  max-width: 1000px;
+  margin: 14px auto 0;
+  padding: 0 12px;
+}
+
+.report-stage {
+  padding: 16px 16px 48px;
+  overflow-x: auto;
+}
+
+.sheets-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  width: max-content;
+  min-width: 100%;
+}
+
+/* 單頁 A4 橫向紙張 */
+.pdf-sheet {
+  width: 287mm;
+  height: 199mm;
+  background: #ffffff;
+  color: #000000;
+  padding: 2mm 2mm 1.5mm 2mm;
+  box-shadow: 0 3px 16px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: "Times New Roman", "PMingLiU", "MingLiU", "Noto Serif TC", "Microsoft JhengHei", serif;
+  page-break-after: always;
+  break-after: page;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.pdf-sheet:last-child {
+  page-break-after: auto;
+  break-after: auto;
+}
+
+.pdf-main-table {
+  width: 100%;
+  height: calc(100% - 13.5mm);
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 2px solid #000000;
+  color: #000000;
+}
+
+.pdf-main-table th,
+.pdf-main-table td {
+  border: 1px solid #000000;
+  padding: 0;
+  margin: 0;
+  vertical-align: middle;
+  color: #000000;
+  overflow: hidden;
+}
+
+/* 標題與圖例列 */
+.pdf-title-cell {
+  border-bottom: 1.5px solid #000 !important;
+  border-right: 1.5px solid #000 !important;
+  padding: 2.5px 6px 2px 10px !important;
+  vertical-align: top !important;
+  text-align: left;
+}
+
+.pdf-company-line {
+  font-size: 9.5pt;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.pdf-doc-title-line {
+  font-size: 9.5pt;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: 1px;
+  white-space: nowrap;
+}
+
+.pdf-title-zh {
+  display: inline-block;
+  border-bottom: 1.2px solid #000;
+  line-height: 1.15;
+  font-weight: 800;
+}
+
+.pdf-title-en {
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.pdf-subtitle-note {
+  font-size: 8.5pt;
+  text-align: center;
+  margin-top: 2px;
+  padding-left: 48px;
+}
+
+.pdf-legend-cell {
+  border-bottom: 1.5px solid #000 !important;
+  padding: 2px 6px !important;
+  vertical-align: middle !important;
+  text-align: left;
+}
+
+.pdf-legend-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.pdf-legend-table td {
+  border: none !important;
+  font-size: 8pt;
+  line-height: 1.32;
+  padding: 0.5px 3px;
+  white-space: nowrap;
+}
+
+/* 欄位標題列 */
+.pdf-colhead-row td {
+  border-bottom: 1.8px solid #000 !important;
+  text-align: center;
+  font-weight: 700;
+  line-height: 1.15;
+  padding: 1.5px 1px !important;
+}
+
+.pdf-th-loc {
+  font-size: 8.5pt;
+  padding: 1.5px 4px !important;
+}
+
+.pdf-th-loc-sub {
+  display: flex;
+  justify-content: space-between;
+  font-size: 7.5pt;
+  margin-top: 2px;
+  padding: 0 36px 0 20px;
+}
+
+.pdf-th-time {
+  font-size: 8pt;
+  font-weight: 400 !important;
+}
+
+.pdf-th-unit {
+  font-size: 6.5pt;
+  font-weight: 400 !important;
+  vertical-align: top !important;
+  padding-top: 2px !important;
+}
+
+.pdf-th-date {
+  border-left: 1.5px solid #000 !important;
+  border-right: 1.5px solid #000 !important;
+  font-size: 9pt;
+  font-weight: 700;
+  padding: 2px 10px !important;
+}
+
+.pdf-date-flex {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  width: 100%;
+}
+
+.pdf-date-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.15;
+}
+
+.pdf-date-bracket {
+  font-size: 9.5pt;
+  font-weight: 700;
+}
+
+.pdf-date-val {
+  display: inline-block;
+  min-width: 24px;
+  text-align: center;
+}
+
+.pdf-th-check {
+  font-size: 6.2pt;
+  font-weight: 400 !important;
+  line-height: 1.15;
+}
+
+.pdf-th-check-split {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  min-height: 22px;
+}
+
+.pdf-th-check-sub {
+  border-top: 1px solid #000;
+  margin: 2px -1px -1.5px;
+  padding-top: 1px;
+  font-size: 6.2pt;
+}
+
+/* 數據列 */
+.pdf-data-row td {
+  border-top: 1.2px solid #000;
+  border-bottom: 1.2px solid #000;
+}
+
+.pdf-cell-idx {
+  text-align: center;
+  font-size: 8pt;
+  font-weight: 700;
+}
+
+.pdf-cell-idx a {
+  color: #000;
+  text-decoration: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pdf-cell-idx a:hover {
+  color: var(--accent, #c62828);
+  text-decoration: underline;
+}
+
+.pdf-cell-phase {
+  text-align: center;
+  font-size: 8pt;
+  font-weight: 700;
+  line-height: 1.12;
+  white-space: pre-line;
+  padding: 0 1px !important;
+}
+
+.pdf-cell-room {
+  padding: 1px 4px !important;
+  text-align: left;
+  vertical-align: middle !important;
+}
+
+.pdf-room-top,
+.pdf-room-bot {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+
+.pdf-room-top {
+  font-size: 8.2pt;
+  font-weight: 700;
+  margin-bottom: 1px;
+}
+
+.pdf-room-bot {
+  font-size: 7.8pt;
+  font-weight: 700;
+}
+
+.pdf-room-code { min-width: 52px; display: inline-block; }
+.pdf-room-floor { min-width: 48px; display: inline-block; }
+.pdf-room-type-ul { text-decoration: underline; text-underline-offset: 1.5px; }
+
+.pdf-cell-time {
+  text-align: center;
+  font-size: 8.5pt;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-cell-unit {
+  text-align: center;
+  font-size: 6.5pt;
+  line-height: 1.25;
+  border-right: 1.5px solid #000 !important;
+}
+
+/* 中間壓力讀數欄 */
+.pdf-cell-readings {
+  border-left: 1.5px solid #000 !important;
+  border-right: 1.5px solid #000 !important;
+  padding: 0 !important;
+  vertical-align: stretch !important;
+  height: 1px;
+}
+
+.pdf-gauge-subtable {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.pdf-gauge-subtable td {
+  border: none;
+  padding: 0 3px;
+  line-height: 1.12;
+  vertical-align: middle;
+}
+
+.pdf-gauge-label-cell {
+  border-right: 1px solid #000 !important;
+  border-bottom: 1px solid #000 !important;
+  font-size: 7.5pt;
+  font-weight: 700;
+  text-align: left;
+  padding: 0.5px 3px !important;
+  white-space: nowrap;
+}
+
+.pdf-gauge-val-cell {
+  border-right: 1px solid #000 !important;
+  font-size: 8.5pt;
+  font-weight: 700;
+  padding: 0.5px 5px 0.5px 4px !important;
+  white-space: nowrap;
+}
+
+.pdf-gauge-subtable td.last-col-full {
+  border-right: none !important;
+}
+
+.pdf-gauge-val-inner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.pdf-gauge-val-inner.has-dn {
+  justify-content: space-between;
+}
+
+.pdf-dn-text {
+  font-size: 7.8pt;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.pdf-val-num {
+  font-size: 8.5pt;
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.pdf-reading-note-cell {
+  border: none !important;
+  text-align: center;
+  vertical-align: top !important;
+  padding-top: 2px !important;
+  font-size: 9pt;
+  font-weight: 400;
+}
+
+.pdf-reading-check-only {
+  padding-left: 11%;
+  padding-top: 4px;
+  text-align: left;
+  font-size: 9pt;
+}
+
+/* 右側檢查欄與備註 */
+.pdf-cell-check {
+  text-align: center;
+  font-size: 8.5pt;
+  line-height: 1.05;
+  padding: 0 1px !important;
+}
+
+.pdf-check-qty {
+  display: block;
+  font-size: 7.2pt;
+  line-height: 1;
+  margin-bottom: 1px;
+}
+
+.pdf-check-issue {
+  font-weight: 800;
+}
+
+.pdf-cell-remark {
+  text-align: left;
+  vertical-align: top !important;
+  padding: 2px 3px !important;
+  font-size: 8pt;
+  line-height: 1.15;
+  word-break: break-word;
+}
+
+/* 第 1 頁 18 列微調字號 */
+.pdf-sheet-p1 .pdf-room-top { font-size: 7.8pt; }
+.pdf-sheet-p1 .pdf-room-bot { font-size: 7.4pt; }
+.pdf-sheet-p1 .pdf-gauge-label-cell { font-size: 7.2pt; }
+.pdf-sheet-p1 .pdf-gauge-val-cell,
+.pdf-sheet-p1 .pdf-val-num,
+.pdf-sheet-p1 .pdf-cell-time { font-size: 8.2pt; }
+
+/* 頁尾簽署 */
+.pdf-footer {
+  height: 12.5mm;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 1.5mm 3mm 0 3mm;
+  font-size: 8.5pt;
+  color: #000;
+  flex-shrink: 0;
+}
+
+.pdf-footer-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+}
+
+.pdf-footer-left { width: 42%; }
+.pdf-footer-mid { width: 46%; }
+.pdf-footer-right {
+  width: 12%;
+  text-align: right;
+  justify-content: flex-end;
+  padding-bottom: 1mm;
+}
+
+.pdf-footer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.pdf-footer-label { min-width: 68px; }
+.pdf-footer-org { font-weight: 700; }
+
+.pdf-footer-sign-line {
+  display: inline-flex;
+  align-items: flex-end;
+  position: relative;
+  min-width: 145px;
+  border-bottom: 1px solid #000;
+  padding: 0 8px 1px 16px;
+  height: 18px;
+}
+
+.pdf-sign-img {
+  position: absolute;
+  right: -36px;
+  bottom: -4px;
+  max-height: 28px;
+  max-width: 90px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* 簽名板元件（設定面板用） */
+.sign-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.sign-pad-box {
+  border: 1px solid var(--line, #dadce0);
+  border-radius: 8px;
+  padding: 10px;
+  background: #fafafa;
+}
+
+.sign-canvas-wrap {
+  position: relative;
+  background: #fff;
+  border: 1.5px dashed #bdbdbd;
+  border-radius: 6px;
+  height: 110px;
+  margin-top: 6px;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.sign-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.sign-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #bdbdbd;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.page-dates-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.date-override-box {
+  border: 1px solid var(--line, #dadce0);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafafa;
+}
+
+.date-override-box .inputs {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+  align-items: center;
+}
+
+.date-override-box input {
+  width: 56px;
+  text-align: center;
+  padding: 5px;
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .sign-grid, .page-dates-row { grid-template-columns: 1fr; }
+}
+
+/* ==================== 列印 PDF 規則 ==================== */
+@page {
+  size: A4 landscape;
+  margin: 5mm;
+}
+
+@media print {
+  html, body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .report-stage {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .sheets-stack {
+    display: block !important;
+    width: auto !important;
+    gap: 0 !important;
+  }
+
+  .pdf-sheet {
+    width: 287mm !important;
+    height: 199mm !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .pdf-sheet:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  .pdf-cell-idx a {
+    color: #000 !important;
+    text-decoration: none !important;
+  }
+}
