@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#c62828" />
+  <title>PDF 巡查報表 · 消防泵房巡查</title>
+  <link rel="stylesheet" href="css/app.css" />
+  <link rel="stylesheet" href="css/report.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="topbar-inner">
+      <div class="row">
+        <a class="brand" href="index.html"><span class="brand-dot">消</span>← 返回總覽</a>
+        <select id="roundSel" class="round-select" style="font-size:13.5px;padding:5px 8px;"></select>
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-sm" id="btnToggleSettings">簽名與日期設定</button>
+        <button type="button" class="btn btn-sm" id="btnDownloadHtml">下載獨立 HTML</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btnPrintPdf">列印 / 儲存 PDF (A4 橫向)</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="report-settings-wrap no-print">
+    <div id="emptyNotice" class="banner banner-warn hidden">
+      本輪目前尚未有泵房提交記錄，報表內容會是空白。你可以先去掃描 QR Code 填寫，或
+      <button type="button" class="btn btn-sm" id="btnLoadSampleFromReport" style="margin-left:6px;">載入原 PDF 示範記錄預覽</button>
+    </div>
+
+    <!-- 可摺疊的簽名與報表頁尾設定卡 -->
+    <div id="settingsCard" class="card hidden">
+      <div class="row-between" style="margin-bottom:10px;">
+        <h2 style="margin:0;">報表頁尾、簽名與分頁日期設定</h2>
+        <button type="button" class="btn btn-sm btn-text" id="btnCloseSettings">收起</button>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label class="label">報表年份</label>
+          <input class="input input-box" id="setYear" maxlength="6" />
+        </div>
+        <div class="field">
+          <label class="label">承辦商名稱 (Reported by)</label>
+          <input class="input input-box" id="setRepOrg" />
+        </div>
+        <div class="field">
+          <label class="label">巡查人員姓名</label>
+          <input class="input input-box" id="setRepName" />
+        </div>
+        <div class="field">
+          <label class="label">接收單位 / 大學職員姓名 (Received by)</label>
+          <div class="row" style="flex-wrap:nowrap;">
+            <input class="input input-box" id="setRecvOrg" placeholder="香港理工大學職員" />
+            <input class="input input-box" id="setRecvName" placeholder="Chu Hiu Lung/OR KA HO" />
+          </div>
+        </div>
+      </div>
+
+      <p class="sub" style="margin-top:6px;">每頁月份／日期預設自動依各房提交日期計算；留空代表自動推算，填寫則可手動覆寫：</p>
+      <div class="page-dates-row">
+        <div class="date-override-box">
+          <strong style="font-size:13px;">第 1 頁（南區 1–18）</strong>
+          <div class="inputs">
+            <span>月</span><input class="input input-box" id="p1Month" maxlength="2" />
+            <span>日</span><input class="input input-box" id="p1Day" maxlength="2" />
+          </div>
+        </div>
+        <div class="date-override-box">
+          <strong style="font-size:13px;">第 2 頁（北區 19–32）</strong>
+          <div class="inputs">
+            <span>月</span><input class="input input-box" id="p2Month" maxlength="2" />
+            <span>日</span><input class="input input-box" id="p2Day" maxlength="2" />
+          </div>
+        </div>
+        <div class="date-override-box">
+          <strong style="font-size:13px;">第 3 頁（北區 33–45）</strong>
+          <div class="inputs">
+            <span>月</span><input class="input input-box" id="p3Month" maxlength="2" />
+            <span>日</span><input class="input input-box" id="p3Day" maxlength="2" />
+          </div>
+        </div>
+      </div>
+
+      <div class="sign-grid">
+        <div class="sign-pad-box">
+          <div class="row-between">
+            <strong style="font-size:13.5px;">Reported by 簽名</strong>
+            <div class="row">
+              <label class="btn btn-sm" style="cursor:pointer;">上傳圖片<input type="file" id="upRepSign" accept="image/*" hidden /></label>
+              <button type="button" class="btn btn-sm btn-text" id="clrRepSign">清除</button>
+            </div>
+          </div>
+          <div class="sign-canvas-wrap">
+            <canvas id="cvsRepSign" width="380" height="110"></canvas>
+            <span class="sign-hint" id="hintRepSign">在此處手寫簽名</span>
+          </div>
+        </div>
+
+        <div class="sign-pad-box">
+          <div class="row-between">
+            <strong style="font-size:13.5px;">Received by 簽名</strong>
+            <div class="row">
+              <label class="btn btn-sm" style="cursor:pointer;">上傳圖片<input type="file" id="upRecvSign" accept="image/*" hidden /></label>
+              <button type="button" class="btn btn-sm btn-text" id="clrRecvSign">清除</button>
+            </div>
+          </div>
+          <div class="sign-canvas-wrap">
+            <canvas id="cvsRecvSign" width="380" height="110"></canvas>
+            <span class="sign-hint" id="hintRecvSign">在此處手寫簽名</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="banner banner-info" style="margin-bottom:0;margin-top:8px;">
+      列印說明：按右上角「<b>列印 / 儲存 PDF</b>」後，選擇「另存為 PDF」、方向「<b>橫向</b>」，即會輸出精準 3 頁 A4 報表。點擊表格最左側房號（1–45）可跳回表單修改單間記錄。
+    </div>
+  </div>
+
+  <!-- 三頁 A4 橫向報表區 -->
+  <div class="report-stage">
+    <div class="sheets-stack" id="sheetsStack"></div>
+  </div>
+
+  <script src="js/rooms.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/report.js"></script>
+</body>
+</html>
