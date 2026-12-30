@@ -1,5 +1,5 @@
 /**
- * 管理員審批界面：PIN 鎖定、收件匣、逐房審批備註、退回修改、批核並自動簽署、自動產生 PDF 備份至 Google Drive、簽署人與設定管理
+ * 管理員審批界面：公開免密碼直入、收件匣、逐房審批備註、退回修改、批核並自動簽署、自動產生 PDF 備份至 Google Drive、簽署人與設定管理
  * 重要：管理員原始簽名只存於管理員本機瀏覽器 localStorage，絕不放進任何回傳連結或 GitHub repo
  */
 (() => {
@@ -39,11 +39,6 @@
       history.replaceState(null, '', location.pathname + location.search);
     }
 
-    if (!AS.isUnlocked()) {
-      renderLockScreen();
-      return;
-    }
-
     await afterUnlock();
   }
 
@@ -65,12 +60,7 @@
       <a class="btn btn-sm ${activeView === 'inbox' ? 'btn-dark' : ''}" href="admin.html">收件匣</a>
       <a class="btn btn-sm ${activeView === 'settings' ? 'btn-dark' : ''}" href="admin.html?view=settings">簽名與設定</a>
       <a class="btn btn-sm" href="index.html">承辦商主頁</a>
-      <button type="button" class="btn btn-sm btn-text" id="btnAdminLogout">登出</button>
     `;
-    document.getElementById('btnAdminLogout').addEventListener('click', () => {
-      AS.lock();
-      location.href = 'admin.html';
-    });
   }
 
   function getReviewerSign(project) {
@@ -118,80 +108,6 @@
       uploadedAt: new Date().toISOString()
     });
     return { updated, upload: up, pdf: pdfRes };
-  }
-
-  // ==================== PIN 鎖定與首次設定畫面 ====================
-  function renderLockScreen() {
-    navEl.innerHTML = `<a class="btn btn-sm" href="index.html">承辦商主頁</a>`;
-    const data = AS.load();
-    const isSetup = !data.pinHash;
-
-    app.innerHTML = `
-      <div style="max-width:440px;margin:24px auto;">
-        <div class="card card-head card-head-admin">
-          <h1>${isSetup ? '首次使用：設定管理員 PIN' : '管理員登入'}</h1>
-          <p class="sub">
-            ${isSetup
-              ? '請設定一組 4–8 位數字 PIN 碼，用於保護本機的管理員簽名與審批介面。'
-              : '請輸入管理員 PIN 碼以檢視及審批巡查記錄（解鎖後 12 小時內免再輸入）。'}
-          </p>
-          ${pendingHashPayload ? `<div class="banner banner-info" style="margin-top:12px;">已偵測到承辦商提交的專案，解鎖後將自動匯入審批。</div>` : ''}
-
-          <form id="pinForm" style="margin-top:16px;">
-            <div class="field">
-              <label class="label" for="pinInput">PIN 碼（4–8 位數字）</label>
-              <input class="input input-box" id="pinInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required />
-            </div>
-            ${isSetup ? `
-              <div class="field">
-                <label class="label" for="pinConfirm">再次輸入 PIN 碼</label>
-                <input class="input input-box" id="pinConfirm" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required />
-              </div>` : ''}
-            <div id="pinErr" class="banner banner-bad hidden"></div>
-            <button type="submit" class="btn btn-dark btn-block">${isSetup ? '設定 PIN 並進入' : '解鎖管理員介面'}</button>
-          </form>
-
-          <p class="sub" style="margin-top:14px;font-size:12px;">
-            提醒：本網站為純靜態網頁，PIN 碼僅作前端使用門檻，並非伺服器級安全驗證。簽名只保存在這部電腦的瀏覽器內。
-          </p>
-        </div>
-      </div>`;
-
-    document.getElementById('pinInput').focus();
-    document.getElementById('pinForm').addEventListener('submit', async e => {
-      e.preventDefault();
-      const errEl = document.getElementById('pinErr');
-      errEl.classList.add('hidden');
-      const pin = document.getElementById('pinInput').value.trim();
-      if (!/^\d{4,8}$/.test(pin)) {
-        errEl.textContent = 'PIN 碼必須為 4 至 8 位數字。';
-        errEl.classList.remove('hidden');
-        return;
-      }
-
-      if (isSetup) {
-        const pin2 = document.getElementById('pinConfirm').value.trim();
-        if (pin !== pin2) {
-          errEl.textContent = '兩次輸入的 PIN 碼不一致。';
-          errEl.classList.remove('hidden');
-          return;
-        }
-        await AS.setPin(pin);
-        AS.unlock();
-        S.toast('已設定管理員 PIN');
-        await afterUnlock();
-      } else {
-        const ok = await AS.checkPin(pin);
-        if (!ok) {
-          errEl.textContent = 'PIN 碼不正確，請再試一次。';
-          errEl.classList.remove('hidden');
-          document.getElementById('pinInput').select();
-          return;
-        }
-        AS.unlock();
-        await afterUnlock();
-      }
-    });
   }
 
   // ==================== 處理匯入提交 ====================
@@ -1050,23 +966,6 @@
       </div>
 
       <div class="card">
-        <h2>修改管理員 PIN 碼</h2>
-        <form id="chgPinForm" class="grid-2" style="align-items:end;">
-          <div class="field" style="margin:0;">
-            <label class="label">新 PIN 碼（4–8 位數字）</label>
-            <input class="input input-box" id="newPin1" type="password" inputmode="numeric" maxlength="8" required />
-          </div>
-          <div class="field" style="margin:0;">
-            <label class="label">再次輸入新 PIN</label>
-            <div class="row" style="flex-wrap:nowrap;">
-              <input class="input input-box" id="newPin2" type="password" inputmode="numeric" maxlength="8" required style="flex:1;" />
-              <button type="submit" class="btn btn-dark">更新</button>
-            </div>
-          </div>
-        </form>
-      </div>
-
-      <div class="card">
         <h2>管理員資料備份</h2>
         <div class="banner banner-warn">警告：備份 JSON 檔案<strong>內含管理員簽名圖片</strong>，請妥善保管，切勿上傳至公開 GitHub 儲存庫。</div>
         <div class="row">
@@ -1129,17 +1028,6 @@
         S.toast('已刪除簽署人');
         renderSettings();
       });
-    });
-
-    document.getElementById('chgPinForm').addEventListener('submit', async e => {
-      e.preventDefault();
-      const p1 = document.getElementById('newPin1').value.trim();
-      const p2 = document.getElementById('newPin2').value.trim();
-      if (!/^\d{4,8}$/.test(p1)) return alert('PIN 碼必須為 4 至 8 位數字');
-      if (p1 !== p2) return alert('兩次輸入的 PIN 碼不一致');
-      await AS.setPin(p1);
-      e.target.reset();
-      S.toast('已更新管理員 PIN 碼');
     });
 
     document.getElementById('btnExportAdmin').addEventListener('click', () => {
@@ -1255,7 +1143,6 @@
         if (!confirm('匯入備份會覆蓋此裝置目前的管理員設定、簽署人與審批收件匣，確定繼續嗎？')) return;
         const cur = AS.load();
         AS.save({
-          pinHash: parsed.pinHash || cur.pinHash,
           settings: parsed.settings || cur.settings,
           reviewers: Array.isArray(parsed.reviewers) ? parsed.reviewers : cur.reviewers,
           projects: parsed.projects

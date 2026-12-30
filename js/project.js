@@ -363,7 +363,7 @@
         <div class="modal" role="dialog" aria-modal="true">
           <h2>請把提交連結傳給管理員</h2>
           <p class="sub" style="margin-bottom:10px;">
-            管理員打開連結並解鎖管理員頁面後，即可查看全部 45 間記錄、簽名並進行批核或退回。
+            管理員打開連結後，即可查看全部 45 間記錄、簽名並進行批核或退回。
           </p>
           ${len > 15000 ? `<div class="banner banner-warn">連結較長（${len} 字元），部分通訊軟體可能會截斷，建議同時下載 JSON 檔傳給管理員。</div>` : ''}
           <div class="field">

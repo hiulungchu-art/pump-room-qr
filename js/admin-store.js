@@ -1,15 +1,12 @@
 /**
  * 管理員端獨立資料儲存層（localStorage key: pumpqr_admin_v2）
- * 管理員簽名與 PIN 雜湊僅存於管理員自己瀏覽器，絕不放入分享連結或提交 JSON
+ * 管理員簽名僅存於管理員自己瀏覽器，絕不放入分享連結或提交 JSON
  */
 window.AdminStore = (() => {
   const KEY = 'pumpqr_admin_v2';
-  const UNLOCK_KEY = 'pumpqr_admin_unlock_until';
-  const UNLOCK_DURATION_MS = 12 * 60 * 60 * 1000; // 12 小時
 
   function emptyState() {
     return {
-      pinHash: '',
       settings: { defaultOrg: '香港理工大學職員' },
       reviewers: [],
       projects: []
@@ -23,7 +20,6 @@ window.AdminStore = (() => {
         const d = JSON.parse(raw);
         if (d && typeof d === 'object') {
           return {
-            pinHash: d.pinHash || '',
             settings: { defaultOrg: '香港理工大學職員', ...(d.settings || {}) },
             reviewers: Array.isArray(d.reviewers) ? d.reviewers : [],
             projects: Array.isArray(d.projects) ? d.projects : []
@@ -38,52 +34,10 @@ window.AdminStore = (() => {
     localStorage.setItem(KEY, JSON.stringify(data));
   }
 
-  async function hashPin(pin) {
-    const input = 'pumpqr:' + String(pin);
-    if (window.crypto && window.crypto.subtle) {
-      const buf = new TextEncoder().encode(input);
-      const digest = await window.crypto.subtle.digest('SHA-256', buf);
-      return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-    // 非安全環境後備簡單 hash
-    let h1 = 0xdeadbeef ^ input.length;
-    let h2 = 0x41c6ce57 ^ input.length;
-    for (let i = 0; i < input.length; i++) {
-      const ch = input.charCodeAt(i);
-      h1 = Math.imul(h1 ^ ch, 2654435761);
-      h2 = Math.imul(h2 ^ ch, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
-  }
-
-  async function setPin(pin) {
-    const data = load();
-    data.pinHash = await hashPin(pin);
-    save(data);
-    return data;
-  }
-
-  async function checkPin(pin) {
-    const data = load();
-    if (!data.pinHash) return false;
-    const h = await hashPin(pin);
-    return h === data.pinHash;
-  }
-
-  function isUnlocked() {
-    const until = Number(localStorage.getItem(UNLOCK_KEY) || '0');
-    return until > Date.now();
-  }
-
-  function unlock() {
-    localStorage.setItem(UNLOCK_KEY, String(Date.now() + UNLOCK_DURATION_MS));
-  }
-
-  function lock() {
-    localStorage.removeItem(UNLOCK_KEY);
-  }
+  // 管理員界面已改為公開免密碼，保留介面相容性
+  function isUnlocked() { return true; }
+  function unlock() {}
+  function lock() {}
 
   function getProject(data, id) {
     return (data.projects || []).find(p => p.id === id) || null;
@@ -266,7 +220,7 @@ window.AdminStore = (() => {
   }
 
   return {
-    load, save, setPin, checkPin, isUnlocked, unlock, lock,
+    load, save, isUnlocked, unlock, lock,
     getProject, importSubmission, approve, returnProject, revokeApproval,
     setDriveFile, clearDriveFile,
     addReviewer, updateReviewer, deleteReviewer, getReviewer

@@ -1,6 +1,6 @@
 /**
  * 三頁 A4 橫向 PDF 報表頁（支援承辦商專案預覽 ?project=ID 與管理員已簽署列印 ?project=ID&view=admin）
- * 重要：管理員簽名僅在 view=admin 且已解鎖、且專案已批核時顯示於報表
+ * 重要：管理員簽名僅在 view=admin 且專案已批核時顯示於報表
  */
 (() => {
   const S = window.Store;
@@ -28,23 +28,6 @@
   let adminReviewerSign = null;
 
   if (isAdminView) {
-    if (!AS.isUnlocked()) {
-      document.getElementById('reportWrap').innerHTML = `
-        <div class="card card-head card-head-admin" style="max-width:480px;margin:30px auto;">
-          <h1>請先解鎖管理員介面</h1>
-          <p class="sub">檢視與列印管理員已簽署報表需要輸入 PIN 解鎖。</p>
-          <p style="margin-top:14px;"><a class="btn btn-dark" href="admin.html">前往管理員登入</a></p>
-        </div>`;
-      sheetsStack.innerHTML = '';
-      backLink.href = 'admin.html';
-      backLink.innerHTML = '<span class="brand-dot brand-dot-admin">管</span>← 返回管理員';
-      document.getElementById('btnToggleSettings').disabled = true;
-      document.getElementById('btnDownloadHtml').disabled = true;
-      btnDownloadPdf.disabled = true;
-      document.getElementById('btnPrintPdf').disabled = true;
-      return;
-    }
-
     storeData = AS.load();
     project = AS.getProject(storeData, projectParam);
     backLink.href = project ? `admin.html?review=${encodeURIComponent(project.id)}` : 'admin.html';
