@@ -1,6 +1,7 @@
 /**
  * 三頁 A4 橫向 PDF 報表頁（支援承辦商專案預覽 ?project=ID 與管理員已簽署列印 ?project=ID&view=admin）
- * 重要：管理員簽名僅在 view=admin 且專案已批核時顯示於報表
+ * - 與主頁／管理員中心共用 Store（pumpqr_v2）
+ * - 管理員簽名僅在 view=admin 且專案已批核時顯示於報表
  */
 (() => {
   const S = window.Store;
@@ -28,12 +29,13 @@
   let adminReviewerSign = null;
 
   if (isAdminView) {
-    storeData = AS.load();
-    project = AS.getProject(storeData, projectParam);
+    storeData = S.load();
+    project = S.getProject(storeData, projectParam);
     backLink.href = project ? `admin.html?review=${encodeURIComponent(project.id)}` : 'admin.html';
     backLink.innerHTML = '<span class="brand-dot brand-dot-admin">管</span>← 返回審批';
-    if (project && project.adminStatus === 'approved' && project.approval) {
-      const rv = AS.getReviewer(storeData, project.approval.reviewerId);
+    const rvId = project && (project.review?.reviewerId || project.approval?.reviewerId);
+    if (project && project.status === 'approved' && rvId) {
+      const rv = AS.getReviewer(rvId);
       adminReviewerSign = rv ? rv.sign : null;
     }
   } else {
@@ -62,13 +64,14 @@
   }
 
   function currentStatus() {
-    return isAdminView ? project.adminStatus : project.status;
+    return project.status;
   }
 
   function saveCurrentStore() {
     if (isSampleTemp) return;
-    if (isAdminView) AS.save(storeData);
-    else S.save(storeData);
+    project.updatedAt = new Date().toISOString();
+    S.save(storeData);
+    if (DS && DS.isConfigured()) DS.pushProject(project);
   }
 
   function renderDriveAction() {
@@ -119,8 +122,9 @@
         name: up.name,
         uploadedAt: new Date().toISOString()
       });
-      storeData = AS.load();
-      project = AS.getProject(storeData, updated.id) || updated;
+      storeData = S.load();
+      project = S.getProject(storeData, updated.id) || updated;
+      if (DS && DS.isConfigured()) DS.pushProject(project);
       renderDriveAction();
       syncHeaderAndNotices();
       S.toast('已備份 PDF 至 Google Drive');

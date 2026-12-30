@@ -1,6 +1,7 @@
 /**
- * 管理員審批界面：公開免密碼直入、收件匣、逐房審批備註、退回修改、批核並自動簽署、自動產生 PDF 備份至 Google Drive、簽署人與設定管理
- * 重要：管理員原始簽名只存於管理員本機瀏覽器 localStorage，絕不放進任何回傳連結或 GitHub repo
+ * 管理員審批中心（統一資料庫、免手動匯入、直接檢視 3 頁 PDF 並原地簽名批核）
+ * - 與承辦商頁面共用 Store（pumpqr_v2），啟用 Google Drive/Apps Script 後自動跨裝置同步
+ * - 管理員原始簽名僅存於管理員本機瀏覽器 localStorage，絕不上傳雲端或放入公開連結
  */
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
@@ -8,11 +9,14 @@
   const AS = window.AdminStore;
   const DS = window.DriveSync;
   const PE = window.PdfExport;
+  const RR = window.ReportRender;
   const Share = window.Share;
   const Sign = window.Sign;
   const esc = S.escapeHtml;
 
   const app = document.getElementById('app');
+  const pdfStage = document.getElementById('adminPdfStage');
+  const reviewBelow = document.getElementById('reviewBelow');
   const modalRoot = document.getElementById('modalRoot');
   const navEl = document.getElementById('adminNav');
 
@@ -24,66 +28,123 @@
   };
 
   const params = new URLSearchParams(location.search);
-  let pendingHashPayload = null;
-  let inboxFilter = 'pending'; // 'pending' | 'returned' | 'approved' | 'all'
   let reviewId = params.get('review');
   let activeView = params.get('view') === 'settings' ? 'settings' : (reviewId ? 'review' : 'inbox');
+  let inboxFilter = null; // 首次依資料自動決定
+  let syncState = { status: DS.isConfigured() ? 'idle' : 'local', msg: '' };
+  let lastPullAt = 0;
+  let uploadInFlight = {};
+  const sessionReviewerSigns = {}; // 若勾選「不記住簽名」，僅本次瀏覽器分頁保留預覽
 
   async function init() {
+    // 若使用者從舊版 #p= 連結打開，仍靜默合併進統一 Store
     if (location.hash && location.hash.includes('#p=')) {
       try {
-        pendingHashPayload = await Share.decode(location.hash);
+        const payload = await Share.decode(location.hash);
+        const res = AS.importSubmission(payload);
+        reviewId = res.project.id;
+        activeView = 'review';
+        history.replaceState(null, '', `admin.html?review=${encodeURIComponent(reviewId)}`);
+        S.toast(`已載入「${res.project.name}」`);
       } catch (e) {
-        S.toast('無法讀取連結資料：' + (e.message || ''), true);
+        S.toast('無法讀取舊連結資料：' + (e.message || ''), true);
+        history.replaceState(null, '', location.pathname + location.search);
       }
-      history.replaceState(null, '', location.pathname + location.search);
     }
 
-    await afterUnlock();
-  }
-
-  async function afterUnlock() {
-    if (pendingHashPayload) {
-      const payload = pendingHashPayload;
-      pendingHashPayload = null;
-      handleIncomingPayload(payload);
-      return;
-    }
     renderNav();
-    if (activeView === 'settings') renderSettings();
-    else if (activeView === 'review' && reviewId) renderReview(reviewId);
-    else renderInbox();
+    renderCurrent();
+
+    if (DS.isConfigured()) {
+      await syncFromCloud(false);
+    }
+
+    // 切換回分頁時自動拉取最新進度
+    const onFocusSync = () => {
+      if (!DS.isConfigured()) return;
+      if (Date.now() - lastPullAt < 5000) return;
+      syncFromCloud(false);
+    };
+    window.addEventListener('focus', onFocusSync);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onFocusSync();
+    });
   }
 
   function renderNav() {
     navEl.innerHTML = `
-      <a class="btn btn-sm ${activeView === 'inbox' ? 'btn-dark' : ''}" href="admin.html">收件匣</a>
+      <a class="btn btn-sm ${activeView === 'inbox' ? 'btn-dark' : ''}" href="admin.html">審批列表</a>
       <a class="btn btn-sm ${activeView === 'settings' ? 'btn-dark' : ''}" href="admin.html?view=settings">簽名與設定</a>
       <a class="btn btn-sm" href="index.html">承辦商主頁</a>
     `;
   }
 
-  function getReviewerSign(project) {
-    const data = AS.load();
-    if (!project || !project.approval) return null;
-    const rv = AS.getReviewer(data, project.approval.reviewerId);
-    return rv ? rv.sign : null;
+  function renderCurrent() {
+    if (activeView === 'settings') {
+      clearPdfStage();
+      renderSettings();
+    } else if (activeView === 'review' && reviewId) {
+      renderReview(reviewId);
+    } else {
+      clearPdfStage();
+      renderInbox();
+    }
   }
 
-  async function buildApprovedNoticeLink(p) {
-    // 絕對不包含管理員簽名！僅含姓名、時間及已批核 Drive PDF 連結
-    const payload = {
-      t: 'approved',
-      v: 2,
-      projectId: p.id,
-      projectName: p.name,
-      at: p.approval?.at || new Date().toISOString(),
-      reviewer: p.approval?.reviewerName || '管理員',
-      reviewerOrg: p.approval?.reviewerOrg || '香港理工大學職員',
-      driveUrl: p.driveFile?.url || '',
-      driveFileName: p.driveFile?.name || ''
-    };
-    return Share.buildLink('project.html', payload);
+  function clearPdfStage() {
+    pdfStage.classList.add('hidden');
+    pdfStage.innerHTML = '';
+    reviewBelow.innerHTML = '';
+  }
+
+  function syncPillHTML() {
+    if (!DS.isConfigured()) {
+      return `<span class="sync-pill">本機模式（同一瀏覽器即時互通）</span>`;
+    }
+    if (syncState.status === 'busy') return `<span class="sync-pill busy">雲端同步中...</span>`;
+    if (syncState.status === 'ok') return `<span class="sync-pill ok">雲端已同步</span>`;
+    if (syncState.status === 'warn') return `<span class="sync-pill warn">${esc(syncState.msg || '同步異常，顯示本機')}</span>`;
+    return `<span class="sync-pill">待同步</span>`;
+  }
+
+  async function syncFromCloud(showToast) {
+    lastPullAt = Date.now();
+    syncState = { status: 'busy', msg: '' };
+    updateSyncPillInPlace();
+    const res = await DS.pullProjects();
+    if (res.ok) {
+      syncState = { status: 'ok', msg: '' };
+      if (res.changed) renderCurrent();
+      else updateSyncPillInPlace();
+      if (showToast) S.toast('已同步最新巡查資料');
+    } else {
+      syncState = { status: 'warn', msg: res.error ? '暫用本機資料' : '同步異常' };
+      updateSyncPillInPlace();
+      if (showToast && res.error) S.toast(res.error, true);
+    }
+  }
+
+  function updateSyncPillInPlace() {
+    const el = document.getElementById('adminSyncPillWrap');
+    if (el) el.innerHTML = syncPillHTML();
+  }
+
+  function getReviewerSign(project) {
+    if (!project) return null;
+    if (sessionReviewerSigns[project.id]) return sessionReviewerSigns[project.id];
+    const rvId = project.review?.reviewerId || project.approval?.reviewerId;
+    if (rvId) {
+      const rv = AS.getReviewer(rvId);
+      if (rv && rv.sign) return rv.sign;
+    }
+    return null;
+  }
+
+  function driveUrlForProject(p) {
+    if (p?.driveFile?.url) return p.driveFile.url;
+    if (p?.review?.driveUrl) return p.review.driveUrl;
+    const found = p && DS ? DS.findByProjectId(p.id) : null;
+    return found ? found.url : '';
   }
 
   async function generateAndUploadPdf(p, onStatus) {
@@ -107,111 +168,102 @@
       name: up.name,
       uploadedAt: new Date().toISOString()
     });
+    // 同步將更新後的專案（含 driveUrl）寫回雲端資料庫
+    DS.pushProject(updated);
     return { updated, upload: up, pdf: pdfRes };
   }
 
-  // ==================== 處理匯入提交 ====================
-  function handleIncomingPayload(payload) {
-    try {
-      const src = payload && payload.project ? payload.project : payload;
-      if (!src || !src.id || !src.entries) {
-        throw new Error('找不到專案資料');
-      }
-      const existing = AS.getProject(AS.load(), src.id);
-      if (existing && existing.adminStatus === 'approved') {
-        if (!confirm(`專案「${existing.name}」目前已批核。要以承辦商新提交的資料覆蓋並重新進入待審批狀態嗎？`)) {
-          renderNav();
-          renderInbox();
-          return;
-        }
-      }
-      const res = AS.importSubmission(payload);
-      S.toast(`已收到「${res.project.name}」的提交`);
-      reviewId = res.project.id;
-      activeView = 'review';
-      history.replaceState(null, '', `admin.html?review=${encodeURIComponent(reviewId)}`);
-      renderNav();
-      renderReview(reviewId);
-    } catch (e) {
-      alert('匯入失敗：' + (e.message || '格式不正確'));
-      renderNav();
-      renderInbox();
-    }
-  }
-
-  // ==================== 收件匣 ====================
+  // ==================== 審批列表（免匯入，直接顯示全部專案） ====================
   function renderInbox() {
-    const data = AS.load();
+    const projects = AS.listProjects();
     const counts = {
-      all: data.projects.length,
-      pending: data.projects.filter(p => p.adminStatus === 'pending').length,
-      returned: data.projects.filter(p => p.adminStatus === 'returned').length,
-      approved: data.projects.filter(p => p.adminStatus === 'approved').length
+      all: projects.length,
+      submitted: projects.filter(p => p.status === 'submitted').length,
+      draft: projects.filter(p => !p.status || p.status === 'draft').length,
+      returned: projects.filter(p => p.status === 'returned').length,
+      approved: projects.filter(p => p.status === 'approved').length
     };
 
-    const filtered = data.projects
-      .filter(p => inboxFilter === 'all' || p.adminStatus === inboxFilter)
-      .sort((a, b) => String(b.receivedAt || '').localeCompare(String(a.receivedAt || '')));
+    if (inboxFilter === null) {
+      inboxFilter = counts.submitted > 0 ? 'submitted' : (counts.all > 0 ? 'all' : 'submitted');
+    }
+
+    const filtered = projects
+      .filter(p => {
+        if (inboxFilter === 'all') return true;
+        if (inboxFilter === 'draft') return !p.status || p.status === 'draft';
+        return p.status === inboxFilter;
+      })
+      .sort((a, b) =>
+        String(b.updatedAt || b.createdDate || '').localeCompare(String(a.updatedAt || a.createdDate || ''))
+      );
 
     const cardsHTML = filtered.length ? filtered.map(p => {
       const st = S.projectStats(p);
-      const statusTxt = S.statusLabel(p.adminStatus);
-      const statusCls = S.statusClass(p.adminStatus);
-      const hasDrive = Boolean(p.driveFile && p.driveFile.url);
+      const statusTxt = S.statusLabel(p.status);
+      const statusCls = S.statusClass(p.status);
+      const driveUrl = driveUrlForProject(p);
+      const reviewerName = p.review?.status === 'approved' ? (p.review.reviewer || '') : '';
       return `
-        <a class="proj-card" href="admin.html?review=${encodeURIComponent(p.id)}">
+        <div class="proj-card" style="cursor:pointer;" data-open-review="${esc(p.id)}">
           <div class="row-between">
             <span class="proj-title">${esc(p.name)}</span>
             <span class="status-badge ${statusCls}">${esc(statusTxt)}</span>
           </div>
           <div class="proj-meta">
             <span>承辦商：${esc(p.contractorOrg || '-')}</span>
-            <span>提交時間：${esc(S.fmtDateTime(p.submission?.at || p.receivedAt))}</span>
-            <span>第 ${p.submitCount || 1} 次提交</span>
+            <span>巡查人員：${esc(p.submission?.name || p.inspector || '-')}</span>
+            <span>創建：${esc(S.fmtDateShort(p.createdDate))}</span>
+            ${p.submission?.at ? `<span>提交：${esc(S.fmtDateTime(p.submission.at))}</span>` : ''}
           </div>
-          <div class="row">
-            <span class="chip ${st.done === st.total ? 'chip-ok' : ''}">${st.done} / ${st.total} 間</span>
-            ${st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '<span class="chip chip-ok">無異常</span>'}
-            ${p.approval ? `<span class="chip chip-ok">已由 ${esc(p.approval.reviewerName)} 批核</span>` : ''}
-            ${hasDrive ? `<span class="chip chip-ok">Drive 已存檔</span>` : ''}
+          <div class="proj-foot">
+            <div class="row">
+              <span class="chip ${st.done === st.total ? 'chip-ok' : ''}">${st.done} / ${st.total} 間</span>
+              ${st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '<span class="chip chip-ok">無異常</span>'}
+              ${reviewerName ? `<span class="chip chip-ok">已由 ${esc(reviewerName)} 批核</span>` : ''}
+              ${driveUrl ? `<span class="chip chip-ok">Drive 已存檔</span>` : ''}
+            </div>
+            <div class="row">
+              ${driveUrl ? `<a class="btn btn-sm btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener" data-stop="1">開啟 Drive PDF</a>` : ''}
+              <a class="btn btn-sm btn-dark" href="admin.html?review=${encodeURIComponent(p.id)}">${p.status === 'submitted' ? '檢視 PDF 並批核 →' : '檢視 PDF →'}</a>
+            </div>
           </div>
-        </a>`;
-    }).join('') : `<div style="text-align:center;padding:28px 12px;color:var(--muted);">此分類目前沒有專案。</div>`;
+        </div>`;
+    }).join('') : `
+      <div style="text-align:center;padding:28px 12px;color:var(--muted);">
+        ${projects.length === 0
+          ? `<p style="margin:0 0 10px;">目前尚未有任何巡查專案。</p>
+             <p class="sub">承辦商在「承辦商主頁」建立並填寫完成後，專案會直接出現在這裡（免手動匯入）。</p>
+             <p style="margin-top:12px;"><a class="btn btn-sm" href="index.html">前往承辦商主頁</a></p>`
+          : '此分類目前沒有專案。'}
+      </div>`;
 
-    const noReviewerBanner = data.reviewers.length === 0 ? `
-      <div class="banner banner-warn">
-        尚未設定管理員簽署人與簽名。<a href="admin.html?view=settings" style="font-weight:700;margin-left:4px;">立即前往設定 →</a>
-      </div>` : '';
-
-    const noDriveBanner = !DS.isConfigured() ? `
+    const cloudTipBanner = !DS.isConfigured() ? `
       <div class="banner banner-info">
-        提示：尚未啟用 Google Drive 自動存檔。批核後若要自動上傳已簽署 PDF 副本，請到 <a href="admin.html?view=settings" style="font-weight:700;">簽名與設定 →</a>
+        同一裝置填寫的專案已自動即時顯示；如需「<strong>承辦商手機填 → 管理員電腦看</strong>」跨裝置自動同步＋自動存檔 PDF 到 Google Drive，請到 <a href="admin.html?view=settings" style="font-weight:700;">簽名與設定 →</a> 填入一次性的 Apps Script 網址。
       </div>` : '';
 
     app.innerHTML = `
       <div class="card card-head card-head-admin">
-        <h1>管理員審批收件匣</h1>
-        <p class="sub">檢視承辦商提交的 45 間泵房巡查記錄，逐房備註、退回修改或批核並自動簽名備份 PDF 至 Google Drive。</p>
-      </div>
-
-      ${noReviewerBanner}
-      ${noDriveBanner}
-
-      <div class="card">
-        <h2>匯入承辦商提交</h2>
-        <div class="field" style="margin-bottom:10px;">
-          <textarea class="input input-box" id="importPasteBox" placeholder="貼上承辦商傳來的提交連結（admin.html#p=...）、代碼或 JSON 內容..."></textarea>
-        </div>
-        <div class="row">
-          <button type="button" class="btn btn-dark btn-sm" id="btnImportPaste">匯入連結 / 代碼</button>
-          <button type="button" class="btn btn-sm" id="btnImportJsonBtn">上傳 JSON 檔案</button>
+        <div class="row-between" style="align-items:flex-start;">
+          <div>
+            <h1>管理員審批中心</h1>
+            <p class="sub">承辦商填妥並提交後會直接顯示於此，點選專案即可直接檢視完整 3 頁 PDF 並簽名批核。</p>
+          </div>
+          <div class="row">
+            <span id="adminSyncPillWrap">${syncPillHTML()}</span>
+            ${DS.isConfigured() ? `<button type="button" class="btn btn-sm" id="btnAdminRefresh">重新整理</button>` : ''}
+          </div>
         </div>
       </div>
+
+      ${cloudTipBanner}
 
       <div class="card">
         <div class="row-between" style="margin-bottom:12px;">
           <div class="filter-pills" id="inboxFilters">
-            <button type="button" class="pill-btn ${inboxFilter === 'pending' ? 'active' : ''}" data-f="pending">待審批 (${counts.pending})</button>
+            <button type="button" class="pill-btn ${inboxFilter === 'submitted' ? 'active' : ''}" data-f="submitted">待審批 (${counts.submitted})</button>
+            <button type="button" class="pill-btn ${inboxFilter === 'draft' ? 'active' : ''}" data-f="draft">進行中 (${counts.draft})</button>
             <button type="button" class="pill-btn ${inboxFilter === 'returned' ? 'active' : ''}" data-f="returned">已退回 (${counts.returned})</button>
             <button type="button" class="pill-btn ${inboxFilter === 'approved' ? 'active' : ''}" data-f="approved">已批核 (${counts.approved})</button>
             <button type="button" class="pill-btn ${inboxFilter === 'all' ? 'active' : ''}" data-f="all">全部 (${counts.all})</button>
@@ -221,6 +273,9 @@
       </div>
     `;
 
+    const refreshBtn = document.getElementById('btnAdminRefresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', () => syncFromCloud(true));
+
     document.getElementById('inboxFilters').addEventListener('click', e => {
       const btn = e.target.closest('[data-f]');
       if (!btn) return;
@@ -228,40 +283,34 @@
       renderInbox();
     });
 
-    document.getElementById('btnImportPaste').addEventListener('click', async () => {
-      const raw = document.getElementById('importPasteBox').value.trim();
-      if (!raw) return alert('請先貼上連結或 JSON 內容');
-      try {
-        const payload = await Share.decode(raw);
-        handleIncomingPayload(payload);
-      } catch (err) {
-        alert('無法讀取內容：' + (err.message || '格式不正確'));
-      }
-    });
-
-    document.getElementById('btnImportJsonBtn').addEventListener('click', () => {
-      document.getElementById('adminImportFile').click();
+    app.querySelectorAll('[data-open-review]').forEach(card => {
+      card.addEventListener('click', e => {
+        if (e.target.closest('[data-stop]') || e.target.closest('a')) return;
+        location.href = `admin.html?review=${encodeURIComponent(card.dataset.openReview)}`;
+      });
     });
   }
 
-  // ==================== 審批畫面 ====================
+  // ==================== PDF 優先審批畫面 ====================
   function renderReview(id) {
-    const data = AS.load();
-    const p = AS.getProject(data, id);
+    const p = AS.getProject(id);
     if (!p) {
+      clearPdfStage();
       app.innerHTML = `
         <div class="card card-head card-head-admin">
           <h1>找不到此專案</h1>
-          <p style="margin-top:12px;"><a class="btn btn-dark" href="admin.html">返回收件匣</a></p>
+          <p class="sub">${DS.isConfigured() ? '正在確認雲端是否有此專案，或可返回審批列表查看。' : '此裝置尚未找到該專案。'}</p>
+          <p style="margin-top:12px;"><a class="btn btn-dark" href="admin.html">← 返回審批列表</a></p>
         </div>`;
       return;
     }
 
     const st = S.projectStats(p);
-    const isApproved = p.adminStatus === 'approved';
-    const subSignUrl = Sign.toDataURL(p.submission?.sign);
+    const isApproved = p.status === 'approved';
+    const driveUrl = driveUrlForProject(p);
+    const adminReviewerSign = isApproved ? getReviewerSign(p) : null;
 
-    // 彙整需跟進項目 (L / R / X / S)
+    // 彙整異常項目（簡潔列於頂端提示條）
     const issueRows = [];
     CFG.ALL_ROOMS.forEach(room => {
       const e = p.entries[room.id];
@@ -279,279 +328,237 @@
       });
     });
 
-    const missingLabels = st.missing.map(rid => {
-      const r = CFG.ALL_ROOMS.find(x => x.id === rid);
-      return r ? `#${r.id} ${r.roomNo}` : `#${rid}`;
-    });
-
-    const issueCardHTML = `
-      <div class="card">
-        <h2>需跟進項目（${issueRows.length}）</h2>
-        ${issueRows.length ? `
-          <div class="table-wrap">
-            <table class="review-table" style="min-width:520px;">
-              <thead>
-                <tr><th>房號</th><th>檢查項目</th><th>代碼</th><th>含意</th><th>其他備註</th></tr>
-              </thead>
-              <tbody>
-                ${issueRows.map(x => `
-                  <tr>
-                    <td><strong>#${x.room.id} ${esc(x.room.roomNo)}</strong></td>
-                    <td>${esc(x.col)}</td>
-                    <td class="${x.code === 'S' ? 'ck-warn' : 'ck-bad'}" style="text-align:center;">${esc(x.code)}</td>
-                    <td>${esc(x.meaning)}</td>
-                    <td>${esc(x.remark)}</td>
-                  </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>` : `<p class="sub">無異常或需跟進項目。</p>`}
-      </div>`;
-
-    const missingCardHTML = missingLabels.length ? `
-      <div class="card">
-        <h2>未巡查泵房（${missingLabels.length}）</h2>
-        <div class="row">${missingLabels.map(t => `<span class="chip chip-warn">${esc(t)}</span>`).join('')}</div>
+    const anomalyHTML = issueRows.length ? `
+      <div class="anomaly-strip">
+        <strong>需跟進項目（${issueRows.length}）：</strong>
+        ${issueRows.slice(0, 8).map(x => `#${x.room.id} ${esc(x.room.roomNo)}（${esc(x.col)}：${esc(x.code)} ${esc(x.meaning)}）`).join('；')}
+        ${issueRows.length > 8 ? `… 等共 ${issueRows.length} 項（請展開下方明細查看）` : ''}
       </div>` : '';
 
-    // 全部記錄表格（依第 1/2/3 頁分組）
-    const checkHead = CFG.CHECK_COLUMNS.map(c => `<th title="${esc(c.shortLabel)}">${esc(c.shortLabel.slice(0, 2))}</th>`).join('');
-    const tablesHTML = CFG.PAGES.map(page => {
-      const rows = page.rooms.map(room => {
-        const e = p.entries[room.id];
-        const readingTxt = !e ? '-' : (
-          room.readingMode === 'check'
-            ? `${e.readingCheck || ''}${e.readingNote ? ' ' + e.readingNote : ''}`
-            : room.gauges.map((g, i) => `${g.hasDN ? 'DN ' : ''}${e.readings?.[i] ?? ''}`).join('、')
-              + (e.readingNote ? `（${e.readingNote}）` : '')
-        );
-        const ckCells = CFG.CHECK_COLUMNS.map((col, idx) => {
-          const val = e?.checks?.[idx] ?? '';
-          const qty = col.hasQty && e?.qty?.[col.key] ? `${e.qty[col.key]} ` : '';
-          const cls = val === 'S' ? 'ck ck-warn' : (S.isIssue(val) ? 'ck ck-bad' : 'ck');
-          return `<td class="${cls}">${esc(qty + val)}</td>`;
-        }).join('');
-        const cmtVal = p.comments?.[room.id] || '';
-        return `
-          <tr class="${e ? '' : 'is-missing'}">
-            <td style="text-align:center;font-weight:700;">${room.id}</td>
-            <td style="white-space:nowrap;"><strong>${esc(room.roomNo)}</strong><div style="font-size:11px;color:var(--muted);">${esc(room.floor)} ${esc(room.roomType)}</div></td>
-            <td style="white-space:nowrap;">${e ? `${esc(e.date)}<br>${esc(e.time)}` : '未巡查'}</td>
-            <td style="min-width:130px;">${esc(readingTxt)}</td>
-            ${ckCells}
-            <td>${esc(e?.remark || '')}</td>
-            <td><input class="comment-input" data-comment="${room.id}" value="${esc(cmtVal)}" placeholder="審批備註..." ${isApproved ? 'disabled' : ''} /></td>
-          </tr>`;
-      }).join('');
-
-      return `
-        <div class="card">
-          <h2>第 ${page.pageNo} 頁 · ${esc(page.areaLabel.replace('位置', '').trim())}</h2>
-          <div class="table-wrap">
-            <table class="review-table">
-              <thead>
-                <tr>
-                  <th style="width:32px;">#</th>
-                  <th>房號</th>
-                  <th>日期 / 時間</th>
-                  <th>讀數</th>
-                  ${checkHead}
-                  <th>其他</th>
-                  <th>管理員備註</th>
-                </tr>
-              </thead>
-              <tbody>${rows}</tbody>
-            </table>
-          </div>
-        </div>`;
-    }).join('');
-
-    const hasDrive = Boolean(p.driveFile && p.driveFile.url);
-    const driveCardHTML = isApproved ? `
-      <div class="card">
-        <div class="row-between" style="margin-bottom:8px;">
-          <h2 style="margin:0;">Google Drive 已簽署 PDF 備份</h2>
-          <span class="chip ${hasDrive ? 'chip-ok' : 'chip-warn'}">${hasDrive ? 'Drive 已存檔' : '尚未備份'}</span>
-        </div>
-        <div id="reviewDriveStatus" class="drive-status ${hasDrive ? 'ok' : 'warn'}">
-          ${hasDrive
-            ? `已於 ${esc(S.fmtDateTime(p.driveFile.uploadedAt))} 存檔：<strong>${esc(p.driveFile.name || p.driveFile.url)}</strong>`
-            : (DS.isConfigured()
-              ? '尚未產生並上傳已簽署 PDF 副本至 Google Drive。'
-              : '尚未設定 Google Drive Web App 網址，可先下載 PDF 或手動貼上 Drive 連結，或前往「簽名與設定」啟用自動上傳。')}
-        </div>
-        <div class="row">
-          ${hasDrive ? `
-            <a class="btn btn-sm btn-drive" href="${esc(p.driveFile.url)}" target="_blank" rel="noopener">開啟 Google Drive PDF</a>
-            <button type="button" class="btn btn-sm" id="btnReviewDriveUpload">重新上傳更新副本</button>
-            <button type="button" class="btn btn-sm" id="btnReviewDlPdf">下載 PDF 檔</button>
-            <button type="button" class="btn btn-sm" id="btnReviewManualLink">更改連結</button>
-          ` : `
-            ${DS.isConfigured()
-              ? `<button type="button" class="btn btn-sm btn-drive" id="btnReviewDriveUpload">自動產生並上傳至 Google Drive</button>`
-              : `<a class="btn btn-sm btn-dark" href="admin.html?view=settings">前往設定 Drive</a>`}
-            <button type="button" class="btn btn-sm" id="btnReviewDlPdf">下載 PDF 檔</button>
-            <button type="button" class="btn btn-sm" id="btnReviewManualLink">手動貼上 Drive 連結</button>
-          `}
-        </div>
+    const noteStripHTML = p.submission?.note ? `
+      <div class="banner banner-info" style="margin-top:10px;margin-bottom:0;">
+        <strong>承辦商備註：</strong>${esc(p.submission.note)}
       </div>` : '';
 
-    const approvalBanner = isApproved && p.approval ? `
-      <div class="banner banner-ok">
-        <div class="row-between">
-          <div>
-            <strong>已由 ${esc(p.approval.reviewerName)} 於 ${esc(S.fmtDateTime(p.approval.at))} 批核並簽署</strong>
-            ${p.reviewNote ? `<div>批核備註：${esc(p.reviewNote)}</div>` : ''}
-          </div>
+    const driveBarHTML = isApproved ? `
+      <div id="reviewDriveStatus" class="drive-status ${driveUrl ? 'ok' : (uploadInFlight[p.id] ? 'busy' : 'warn')}" style="margin-top:12px;margin-bottom:0;">
+        <div class="row-between" style="gap:8px;">
+          <span id="reviewDriveStatusText">
+            ${uploadInFlight[p.id]
+              ? esc(uploadInFlight[p.id])
+              : (driveUrl
+                ? `已備份至 Google Drive：<strong>${esc(p.driveFile?.name || p.review?.driveFileName || '已簽署 PDF')}</strong>${p.driveFile?.uploadedAt ? `（${esc(S.fmtDateTime(p.driveFile.uploadedAt))}）` : ''}`
+                : (DS.isConfigured()
+                  ? '尚未備份至 Google Drive，可按上方「備份至 Google Drive」或「重新上傳」。'
+                  : '尚未設定 Google Drive 自動存檔網址；若需批核後自動存一份到雲端硬碟，請到「簽名與設定」填入 Apps Script 網址。'))}
+          </span>
           <div class="row">
-            <button type="button" class="btn btn-sm btn-primary" id="btnNotifyContractor">通知承辦商（連結）</button>
-            <button type="button" class="btn btn-sm btn-danger" id="btnRevoke">撤銷批核</button>
+            ${driveUrl && DS.isConfigured() ? `<button type="button" class="btn btn-sm" id="btnReviewDriveUpload">重新上傳</button>` : ''}
+            ${!driveUrl && !DS.isConfigured() ? `<a class="btn btn-sm" href="admin.html?view=settings">設定 Drive</a>` : ''}
+            <button type="button" class="btn btn-sm" id="btnReviewManualLink">${driveUrl ? '更改連結' : '貼上 Drive 連結'}</button>
           </div>
         </div>
+      </div>` : '';
+
+    const returnedBannerHTML = p.status === 'returned' && p.review?.note ? `
+      <div class="banner banner-bad" style="margin-top:10px;margin-bottom:0;">
+        <strong>已退回修改：</strong>${esc(p.review.note)}
+      </div>` : '';
+
+    const approvedNoteHTML = isApproved && p.review?.status === 'approved' ? `
+      <div class="banner banner-ok" style="margin-top:10px;margin-bottom:0;">
+        <strong>已由 ${esc(p.review.reviewer || '管理員')} 於 ${esc(S.fmtDateTime(p.review.at))} 批核並簽署</strong>
+        ${p.review.note ? ` · 備註：${esc(p.review.note)}` : ''}
+        ${!adminReviewerSign ? `<div style="font-size:12.5px;margin-top:2px;">提醒：簽名原檔僅保存在簽署那部裝置的瀏覽器；其他裝置請直接開啟 Google Drive 上的已簽署 PDF。</div>` : ''}
       </div>` : '';
 
     app.innerHTML = `
-      <div class="card card-head card-head-admin">
-        <div class="row-between" style="align-items:flex-start;">
+      <div class="card card-head card-head-admin" style="margin-bottom:6px;">
+        <div class="row-between" style="align-items:flex-start;gap:8px;">
           <div>
-            <h1>${esc(p.name)}</h1>
+            <div class="row" style="gap:8px;margin-bottom:4px;">
+              <a class="btn btn-sm btn-text" href="admin.html" style="padding:2px 6px 2px 0;color:var(--muted);">← 返回列表</a>
+              <span id="adminSyncPillWrap">${syncPillHTML()}</span>
+            </div>
+            <h1 style="margin:0 0 4px;">${esc(p.name)}</h1>
             <div class="proj-meta" style="margin-bottom:0;">
               <span>承辦商：${esc(p.contractorOrg || '-')}</span>
               <span>巡查人員：${esc(p.submission?.name || p.inspector || '-')}</span>
               <span>創建日期：${esc(S.fmtDateShort(p.createdDate))}</span>
-              <span>提交時間：${esc(S.fmtDateTime(p.submission?.at || p.receivedAt))}</span>
+              ${p.submission?.at ? `<span>提交時間：${esc(S.fmtDateTime(p.submission.at))}</span>` : ''}
             </div>
           </div>
-          <span class="status-badge ${S.statusClass(p.adminStatus)}">${esc(S.statusLabel(p.adminStatus))}</span>
+          <span class="status-badge ${S.statusClass(p.status)}">${esc(S.statusLabel(p.status))}</span>
         </div>
 
-        <div class="stat-grid">
-          <div class="stat"><b>${st.done} / ${st.total}</b><span>已巡查</span></div>
-          <div class="stat"><b>${st.total - st.done}</b><span>未巡查</span></div>
-          <div class="stat"><b style="color:${st.issues ? 'var(--bad)' : 'inherit'}">${st.issues}</b><span>需跟進項目</span></div>
+        <div class="row" style="margin-top:10px;gap:6px;">
+          <span class="chip ${st.done === st.total ? 'chip-ok' : ''}">${st.done} / ${st.total} 間已巡查</span>
+          ${st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '<span class="chip chip-ok">無異常項目</span>'}
         </div>
 
-        <div class="row" style="align-items:center;gap:14px;margin-top:8px;">
-          <div>
-            <div class="sub" style="margin-bottom:4px;">承辦商簽署</div>
-            <div class="sign-preview">${subSignUrl ? `<img src="${subSignUrl}" alt="Contractor Signature" />` : '<span class="sub">無簽名</span>'}</div>
-          </div>
-          ${p.submission?.note ? `<div style="flex:1;min-width:180px;"><div class="sub" style="margin-bottom:4px;">承辦商備註</div><div class="banner banner-info" style="margin:0;">${esc(p.submission.note)}</div></div>` : ''}
-        </div>
+        ${noteStripHTML}
+        ${anomalyHTML}
+        ${returnedBannerHTML}
+        ${approvedNoteHTML}
+        ${driveBarHTML}
 
-        <div class="row" style="margin-top:16px;gap:8px;">
-          <a class="btn" href="report.html?project=${encodeURIComponent(p.id)}&view=admin">預覽報表 PDF</a>
+        <div class="row" style="margin-top:14px;gap:8px;">
           ${!isApproved ? `
-            <button type="button" class="btn btn-danger" id="btnReturnModal">退回修改</button>
             <button type="button" class="btn btn-ok" id="btnApproveModal">批核並簽署</button>
+            <button type="button" class="btn btn-danger" id="btnReturnModal">退回修改</button>
           ` : `
-            <a class="btn btn-ok" href="report.html?project=${encodeURIComponent(p.id)}&view=admin">列印已簽署 PDF</a>
+            ${driveUrl
+              ? `<a class="btn btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener">開啟 Google Drive PDF</a>`
+              : (DS.isConfigured() ? `<button type="button" class="btn btn-drive" id="btnReviewDriveUploadTop">備份至 Google Drive</button>` : '')}
+            <button type="button" class="btn btn-danger" id="btnRevoke">撤銷批核</button>
           `}
+          <button type="button" class="btn" id="btnReviewDlPdf">下載 PDF 檔</button>
+          <button type="button" class="btn" id="btnReviewPrint">列印</button>
         </div>
-      </div>
-
-      ${approvalBanner}
-      ${driveCardHTML}
-      ${issueCardHTML}
-      ${missingCardHTML}
-      ${tablesHTML}
-
-      <div class="card">
-        <h2>審批歷程</h2>
-        <ul class="history-list">
-          ${[...(p.history || [])].reverse().map(h => `
-            <li>
-              <strong>${esc(h.action)}</strong>
-              <span class="sub"> · ${esc(h.by || '')} · ${esc(S.fmtDateTime(h.at))}</span>
-              ${h.note ? `<div class="sub">${esc(h.note)}</div>` : ''}
-            </li>`).join('')}
-        </ul>
       </div>
     `;
 
-    // 即時儲存逐房管理員備註
-    app.querySelectorAll('[data-comment]').forEach(inp => {
-      inp.addEventListener('input', () => {
-        const d = AS.load();
-        const proj = AS.getProject(d, p.id);
-        if (!proj) return;
-        if (!proj.comments) proj.comments = {};
-        const val = inp.value;
-        if (val.trim()) proj.comments[inp.dataset.comment] = val;
-        else delete proj.comments[inp.dataset.comment];
-        AS.save(d);
-        p.comments = proj.comments;
-      });
-    });
+    // 直接渲染完整 3 頁 A4 橫向 PDF 報表於管理員畫面中央
+    pdfStage.classList.remove('hidden');
+    pdfStage.innerHTML = `<div class="sheets-stack">${RR.buildAllSheetsHTML(p, {
+      isAdminView: true,
+      adminReviewerSign,
+      interactiveLinks: false,
+      signFormat: 'svg'
+    })}</div>`;
+
+    // 摺疊式逐房明細與審批歷程（不搶版面，有需要才展開）
+    const checkHead = CFG.CHECK_COLUMNS.map(c => `<th title="${esc(c.shortLabel)}">${esc(c.shortLabel.slice(0, 2))}</th>`).join('');
+    const detailRows = CFG.ALL_ROOMS.map(room => {
+      const e = p.entries[room.id];
+      const readingTxt = !e ? '-' : (
+        room.readingMode === 'check'
+          ? `${e.readingCheck || ''}${e.readingNote ? ' ' + e.readingNote : ''}`
+          : room.gauges.map((g, i) => `${g.hasDN ? 'DN ' : ''}${e.readings?.[i] ?? ''}`).join('、')
+            + (e.readingNote ? `（${e.readingNote}）` : '')
+      );
+      const ckCells = CFG.CHECK_COLUMNS.map((col, idx) => {
+        const val = e?.checks?.[idx] ?? '';
+        const qty = col.hasQty && e?.qty?.[col.key] ? `${e.qty[col.key]} ` : '';
+        const cls = val === 'S' ? 'ck ck-warn' : (S.isIssue(val) ? 'ck ck-bad' : 'ck');
+        return `<td class="${cls}">${esc(qty + val)}</td>`;
+      }).join('');
+      return `
+        <tr class="${e ? '' : 'is-missing'}">
+          <td style="text-align:center;font-weight:700;">${room.id}</td>
+          <td style="white-space:nowrap;"><strong>${esc(room.roomNo)}</strong><div style="font-size:11px;color:var(--muted);">${esc(room.floor)} ${esc(room.roomType)}</div></td>
+          <td style="white-space:nowrap;">${e ? `${esc(e.date)}<br>${esc(e.time)}` : '未巡查'}</td>
+          <td style="min-width:120px;">${esc(readingTxt)}</td>
+          ${ckCells}
+          <td>${esc(e?.remark || '')}</td>
+        </tr>`;
+    }).join('');
+
+    reviewBelow.innerHTML = `
+      <details class="card admin-details-card">
+        <summary>查看逐房明細與審批歷程（${st.done} / ${st.total} 間 · ${(p.history || []).length} 筆歷程）</summary>
+        <div class="admin-details-body">
+          <div class="table-wrap" style="margin-bottom:16px;">
+            <table class="review-table">
+              <thead>
+                <tr><th>#</th><th>房號</th><th>日期 / 時間</th><th>讀數</th>${checkHead}<th>其他</th></tr>
+              </thead>
+              <tbody>${detailRows}</tbody>
+            </table>
+          </div>
+          <h2>審批歷程</h2>
+          <ul class="history-list">
+            ${[...(p.history || [])].reverse().map(h => `
+              <li>
+                <strong>${esc(h.action)}</strong>
+                <span class="sub"> · ${esc(h.by || '')} · ${esc(S.fmtDateTime(h.at))}</span>
+                ${h.note ? `<div class="sub">${esc(h.note)}</div>` : ''}
+              </li>`).join('')}
+          </ul>
+        </div>
+      </details>
+    `;
+
+    // 綁定事件
+    const btnApprove = document.getElementById('btnApproveModal');
+    if (btnApprove) btnApprove.addEventListener('click', () => openApproveModal(p.id));
 
     const btnReturn = document.getElementById('btnReturnModal');
     if (btnReturn) btnReturn.addEventListener('click', () => openReturnModal(p.id));
 
-    const btnApprove = document.getElementById('btnApproveModal');
-    if (btnApprove) btnApprove.addEventListener('click', () => openApproveModal(p.id));
-
-    const btnNotify = document.getElementById('btnNotifyContractor');
-    if (btnNotify) btnNotify.addEventListener('click', () => openApprovedResultModal(p, { autoUpload: false }));
+    const btnPrint = document.getElementById('btnReviewPrint');
+    if (btnPrint) btnPrint.addEventListener('click', () => window.print());
 
     const btnRevoke = document.getElementById('btnRevoke');
-    if (btnRevoke) btnRevoke.addEventListener('click', () => {
+    if (btnRevoke) btnRevoke.addEventListener('click', async () => {
       if (!confirm('確定要撤銷此專案的批核狀態嗎？')) return;
-      AS.revokeApproval(p.id);
+      const updated = AS.revokeApproval(p.id);
+      delete sessionReviewerSigns[p.id];
+      DS.pushProject(updated);
       S.toast('已撤銷批核');
       renderReview(p.id);
     });
 
-    const btnReviewUpload = document.getElementById('btnReviewDriveUpload');
-    if (btnReviewUpload) btnReviewUpload.addEventListener('click', async () => {
-      const box = document.getElementById('reviewDriveStatus');
-      btnReviewUpload.disabled = true;
-      try {
-        const res = await generateAndUploadPdf(p, (cls, msg) => {
-          if (box) {
-            box.className = `drive-status ${cls}`;
-            box.textContent = msg;
-          }
-        });
-        S.toast('已備份 PDF 至 Google Drive');
-        renderReview(res.updated.id);
-      } catch (err) {
-        if (box) {
-          box.className = 'drive-status err';
-          box.textContent = '上傳失敗：' + (err && err.message ? err.message : err);
-        }
-        btnReviewUpload.disabled = false;
-      }
-    });
-
-    const btnReviewDlPdf = document.getElementById('btnReviewDlPdf');
-    if (btnReviewDlPdf) btnReviewDlPdf.addEventListener('click', async () => {
-      const box = document.getElementById('reviewDriveStatus');
-      const orig = btnReviewDlPdf.textContent;
-      btnReviewDlPdf.disabled = true;
+    const btnDlPdf = document.getElementById('btnReviewDlPdf');
+    if (btnDlPdf) btnDlPdf.addEventListener('click', async () => {
+      const orig = btnDlPdf.textContent;
+      btnDlPdf.disabled = true;
       try {
         const pdfRes = await PE.generatePdf(p, {
           isAdminView: true,
           adminReviewerSign: getReviewerSign(p),
           onProgress: (cur, total, msg) => {
-            btnReviewDlPdf.textContent = msg || `產生 ${cur}/${total}...`;
+            btnDlPdf.textContent = msg || `產生 ${cur}/${total}...`;
           }
         });
         PE.downloadPdf(pdfRes.blob, pdfRes.filename);
         S.toast(`已下載 ${pdfRes.filename}`);
       } catch (err) {
-        if (box) {
-          box.className = 'drive-status err';
-          box.textContent = '產生 PDF 失敗：' + (err && err.message ? err.message : err);
-        } else {
-          alert('產生 PDF 失敗：' + (err && err.message ? err.message : err));
-        }
+        alert('產生 PDF 失敗：' + (err && err.message ? err.message : err));
       } finally {
-        btnReviewDlPdf.disabled = false;
-        btnReviewDlPdf.textContent = orig;
+        btnDlPdf.disabled = false;
+        btnDlPdf.textContent = orig;
       }
     });
 
+    const triggerUpload = () => startAutoUpload(p.id);
+    const btnUp1 = document.getElementById('btnReviewDriveUpload');
+    if (btnUp1) btnUp1.addEventListener('click', triggerUpload);
+    const btnUp2 = document.getElementById('btnReviewDriveUploadTop');
+    if (btnUp2) btnUp2.addEventListener('click', triggerUpload);
+
     const btnManualLink = document.getElementById('btnReviewManualLink');
     if (btnManualLink) btnManualLink.addEventListener('click', () => openManualDriveLinkModal(p));
+  }
+
+  async function startAutoUpload(projectId) {
+    const p = AS.getProject(projectId);
+    if (!p || !DS.isConfigured()) return;
+    uploadInFlight[projectId] = '正在產生 3 頁已簽署 PDF...';
+    const box = document.getElementById('reviewDriveStatus');
+    const txt = document.getElementById('reviewDriveStatusText');
+    if (box) box.className = 'drive-status busy';
+    if (txt) txt.textContent = uploadInFlight[projectId];
+    try {
+      const res = await generateAndUploadPdf(p, (cls, msg) => {
+        uploadInFlight[projectId] = msg;
+        const b = document.getElementById('reviewDriveStatus');
+        const t = document.getElementById('reviewDriveStatusText');
+        if (b) b.className = `drive-status ${cls}`;
+        if (t) t.textContent = msg;
+      });
+      delete uploadInFlight[projectId];
+      S.toast('已自動備份 PDF 至 Google Drive');
+      if (activeView === 'review' && reviewId === projectId) renderReview(res.updated.id);
+    } catch (err) {
+      delete uploadInFlight[projectId];
+      const b = document.getElementById('reviewDriveStatus');
+      const t = document.getElementById('reviewDriveStatusText');
+      const msg = '自動上傳失敗：' + (err && err.message ? err.message : err);
+      if (b) b.className = 'drive-status err';
+      if (t) t.textContent = msg;
+      S.toast(msg, true);
+    }
   }
 
   function openManualDriveLinkModal(p) {
@@ -562,7 +569,7 @@
           <p class="sub" style="margin-bottom:10px;">貼上已上傳到 Google Drive 的 PDF 分享連結（例如 <code>https://drive.google.com/file/d/.../view</code>）。</p>
           <div class="field">
             <label class="label">Google Drive PDF 連結</label>
-            <input class="input input-box" id="mlUrl" value="${esc(p.driveFile?.url || '')}" placeholder="https://drive.google.com/file/d/.../view" />
+            <input class="input input-box" id="mlUrl" value="${esc(driveUrlForProject(p))}" placeholder="https://drive.google.com/file/d/.../view" />
           </div>
           <div class="field">
             <label class="label">顯示檔名<span class="hint">選填</span></label>
@@ -583,7 +590,8 @@
 
     const btnClear = document.getElementById('mlClear');
     if (btnClear) btnClear.addEventListener('click', () => {
-      AS.clearDriveFile(p.id);
+      const updated = AS.clearDriveFile(p.id);
+      if (updated) DS.pushProject(updated);
       close();
       S.toast('已清除連結記錄');
       renderReview(p.id);
@@ -599,37 +607,22 @@
         return;
       }
       const name = document.getElementById('mlName').value.trim() || PE.makeFilename(p, true);
-      AS.setDriveFile(p.id, { id: '', url: norm, name, uploadedAt: new Date().toISOString() });
+      const updated = AS.setDriveFile(p.id, { id: '', url: norm, name, uploadedAt: new Date().toISOString() });
+      DS.pushProject(updated);
       close();
       S.toast('已更新 Google Drive 連結');
       renderReview(p.id);
     });
   }
 
+  // ==================== 原地簽名並批核 Modal（不中斷跳轉去設定頁） ====================
   function openApproveModal(projectId) {
-    const data = AS.load();
-    const p = AS.getProject(data, projectId);
+    const adminData = AS.load();
+    const p = AS.getProject(projectId);
     if (!p) return;
 
-    if (data.reviewers.length === 0) {
-      modalRoot.innerHTML = `
-        <div class="modal-bg" id="apBg">
-          <div class="modal" role="dialog" aria-modal="true">
-            <h2>尚未設定簽署人</h2>
-            <p class="sub">請先到「簽名與設定」新增管理員簽署人並手寫或上傳簽名，批核後即可自動簽名於 3 頁 PDF 報表上。</p>
-            <div class="modal-actions">
-              <button type="button" class="btn" id="apCancel">取消</button>
-              <a class="btn btn-dark" href="admin.html?view=settings">前往簽名與設定 →</a>
-            </div>
-          </div>
-        </div>`;
-      document.getElementById('apCancel').addEventListener('click', () => { modalRoot.innerHTML = ''; });
-      document.getElementById('apBg').addEventListener('click', e => { if (e.target.id === 'apBg') modalRoot.innerHTML = ''; });
-      return;
-    }
-
-    const driveConfigured = DS.isConfigured();
-    const optionsHTML = data.reviewers.map((r, i) => {
+    const hasSaved = adminData.reviewers.length > 0;
+    const savedOptionsHTML = hasSaved ? adminData.reviewers.map((r, i) => {
       const url = Sign.toDataURL(r.sign);
       return `
         <label class="reviewer-option">
@@ -642,16 +635,49 @@
             ${url ? `<img src="${url}" style="max-height:34px;max-width:110px;" alt="" />` : '<span class="sub">無簽名</span>'}
           </div>
         </label>`;
-    }).join('');
+    }).join('') + `
+      <label class="reviewer-option">
+        <input type="radio" name="rvPick" value="__new__" />
+        <div class="info"><strong>即時手寫／上傳新簽名</strong><div class="sub">直接在這裡簽署本次批核</div></div>
+      </label>` : '';
+
+    const inlinePanelHTML = `
+      <div id="inlineSignPanel" class="inline-sign-panel ${hasSaved ? 'hidden' : ''}">
+        <div class="grid-2" style="gap:10px;margin-bottom:10px;">
+          <div class="field" style="margin:0;">
+            <label class="label">簽署人姓名<span class="req">*</span></label>
+            <input class="input input-box" id="inRvName" value="Chu Hiu Lung/OR KA HO" />
+          </div>
+          <div class="field" style="margin:0;">
+            <label class="label">單位</label>
+            <input class="input input-box" id="inRvOrg" value="${esc(adminData.settings.defaultOrg || '香港理工大學職員')}" />
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:8px;">
+          <div class="row-between" style="margin-bottom:6px;">
+            <label class="label" style="margin:0;">手寫簽名或上傳簽名圖<span class="req">*</span></label>
+            <div class="row">
+              <label class="btn btn-sm" style="cursor:pointer;">上傳圖片<input type="file" id="inRvUpload" accept="image/*" hidden /></label>
+              <button type="button" class="btn btn-sm btn-text" id="inRvClear">清除</button>
+            </div>
+          </div>
+          <div id="inRvSignBox"></div>
+        </div>
+        <label class="row" style="font-size:13px;cursor:pointer;gap:6px;">
+          <input type="checkbox" id="inRvRemember" checked style="width:16px;height:16px;accent-color:#1f2937;" />
+          <span>記住這個簽名，下次批核自動使用</span>
+        </label>
+      </div>`;
 
     modalRoot.innerHTML = `
       <div class="modal-bg" id="apBg">
         <div class="modal" role="dialog" aria-modal="true">
-          <h2>批核並自動簽署</h2>
+          <h2>批核並簽署</h2>
           <p class="sub" style="margin-bottom:10px;">
-            選擇簽署人後，系統會自動套用簽名至 3 頁 A4 PDF 報表${driveConfigured ? '，並<strong>自動上傳 PDF 副本至 Google Drive</strong>' : ''}（原始簽名僅留在本機）。
+            確認後會立刻把簽名蓋上全部 3 頁 PDF 報表${DS.isConfigured() ? '，並<strong>自動備份 PDF 副本至 Google Drive</strong>' : ''}（原始簽名僅留在本機瀏覽器）。
           </p>
-          ${optionsHTML}
+          ${savedOptionsHTML}
+          ${inlinePanelHTML}
           <div class="field" style="margin-top:12px;">
             <label class="label">批核備註<span class="hint">選填</span></label>
             <textarea class="input input-box" id="apNote" placeholder="可留空"></textarea>
@@ -663,171 +689,115 @@
         </div>
       </div>`;
 
+    const pad = Sign.mount(document.getElementById('inRvSignBox'), { placeholder: '在此處直接手寫簽名' });
+    document.getElementById('inRvClear').addEventListener('click', () => pad.clear());
+    document.getElementById('inRvUpload').addEventListener('change', async e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const sig = await Sign.fromFile(file);
+        pad.setValue(sig);
+        S.toast('已載入簽名圖片');
+      } catch (err) {
+        alert(err.message || '圖片載入失敗');
+      }
+      e.target.value = '';
+    });
+
+    if (hasSaved) {
+      const panel = document.getElementById('inlineSignPanel');
+      modalRoot.querySelectorAll('input[name="rvPick"]').forEach(r => {
+        r.addEventListener('change', () => {
+          panel.classList.toggle('hidden', r.value !== '__new__' || !r.checked);
+        });
+      });
+    }
+
     const close = () => { modalRoot.innerHTML = ''; };
     document.getElementById('apCancel').addEventListener('click', close);
     document.getElementById('apBg').addEventListener('click', e => { if (e.target.id === 'apBg') close(); });
+
     document.getElementById('apConfirm').addEventListener('click', async () => {
-      const chosen = document.querySelector('input[name="rvPick"]:checked');
-      if (!chosen) return alert('請選擇簽署人');
+      const pickedEl = modalRoot.querySelector('input[name="rvPick"]:checked');
+      const useInline = !hasSaved || (pickedEl && pickedEl.value === '__new__');
       const note = document.getElementById('apNote').value.trim();
-      const updated = AS.approve(projectId, chosen.value, note);
-      S.toast('已批核並自動簽名');
-      renderReview(projectId);
-      await openApprovedResultModal(updated, { autoUpload: true });
-    });
-  }
 
-  async function openApprovedResultModal(p, opts = {}) {
-    let currentProj = AS.getProject(AS.load(), p.id) || p;
-    const driveConfigured = DS.isConfigured();
-    let url = await buildApprovedNoticeLink(currentProj);
-
-    modalRoot.innerHTML = `
-      <div class="modal-bg" id="arBg">
-        <div class="modal" role="dialog" aria-modal="true">
-          <h2>批核完成</h2>
-          <p class="sub" style="margin-bottom:10px;">
-            已自動簽署於 3 頁 PDF 報表。回傳給承辦商的通知連結<strong>不含</strong>原始簽名檔，只包含批核資訊與 Google Drive PDF 連結（如有）。
-          </p>
-
-          <div id="arDriveBox" class="drive-status ${currentProj.driveFile?.url ? 'ok' : (driveConfigured ? 'busy' : 'warn')}">
-            ${currentProj.driveFile?.url
-              ? `已備份至 Google Drive：<strong>${esc(currentProj.driveFile.name || 'PDF 副本')}</strong>`
-              : (driveConfigured ? '準備產生 3 頁已簽署 PDF 並上傳至 Google Drive...' : '尚未設定 Google Drive 自動存檔網址。可先下載 PDF 或前往設定啟用自動上傳。')}
-          </div>
-
-          <div class="row" id="arDriveBtns" style="gap:8px;margin-bottom:12px;"></div>
-
-          <div class="row" style="gap:8px;margin-bottom:12px;">
-            <a class="btn btn-primary" href="report.html?project=${encodeURIComponent(currentProj.id)}&view=admin" style="flex:1;">列印已簽署 PDF</a>
-            <button type="button" class="btn" id="arDlPdf" style="flex:1;">下載 PDF 檔</button>
-          </div>
-          <div class="field">
-            <label class="label">批核通知連結（給承辦商）</label>
-            <textarea class="input input-box" id="arUrlBox" readonly style="font-size:12px;word-break:break-all;min-height:70px;">${esc(url)}</textarea>
-          </div>
-          <div class="modal-actions">
-            <button type="button" class="btn" id="arShare">通知承辦商</button>
-            <button type="button" class="btn" id="arCopy">複製連結</button>
-            <button type="button" class="btn btn-dark" id="arClose">完成</button>
-          </div>
-        </div>
-      </div>`;
-
-    const driveBox = document.getElementById('arDriveBox');
-    const driveBtns = document.getElementById('arDriveBtns');
-    const urlBox = document.getElementById('arUrlBox');
-
-    function syncDriveButtons(state) {
-      if (!driveBtns) return;
-      if (state === 'ok' && currentProj.driveFile?.url) {
-        driveBtns.innerHTML = `<a class="btn btn-sm btn-drive" href="${esc(currentProj.driveFile.url)}" target="_blank" rel="noopener">開啟 Google Drive PDF</a>`;
-      } else if (state === 'err') {
-        driveBtns.innerHTML = `
-          <button type="button" class="btn btn-sm btn-drive" id="arRetryUpload">重試上傳</button>
-          <a class="btn btn-sm" href="admin.html?view=settings">檢查設定</a>`;
-        document.getElementById('arRetryUpload').addEventListener('click', runUpload);
-      } else if (state === 'unconfigured') {
-        driveBtns.innerHTML = `<a class="btn btn-sm btn-dark" href="admin.html?view=settings">前往設定 Google Drive</a>`;
+      let reviewerId = '';
+      if (useInline) {
+        const name = document.getElementById('inRvName').value.trim();
+        const org = document.getElementById('inRvOrg').value.trim() || '香港理工大學職員';
+        const sign = pad.getValue();
+        const remember = document.getElementById('inRvRemember').checked;
+        if (!name) return alert('請填寫簽署人姓名');
+        if (!sign) return alert('請先手寫簽名或上傳簽名圖片');
+        if (remember) {
+          const rv = AS.addReviewer({ name, org, sign });
+          reviewerId = rv.id;
+        } else {
+          // 僅此次使用：寫入臨時狀態並記在本次分頁記憶體
+          sessionReviewerSigns[projectId] = sign;
+          const store = window.Store;
+          const d = store.load();
+          const proj = store.getProject(d, projectId);
+          if (!proj) return;
+          const nowIso = new Date().toISOString();
+          proj.status = 'approved';
+          proj.review = {
+            status: 'approved',
+            at: nowIso,
+            reviewerId: '',
+            reviewer: name,
+            reviewerOrg: org,
+            note,
+            driveUrl: proj.driveFile?.url || '',
+            driveFileName: proj.driveFile?.name || '',
+            comments: {}
+          };
+          proj.updatedAt = nowIso;
+          if (!Array.isArray(proj.history)) proj.history = [];
+          proj.history.push({ at: nowIso, action: '批核並簽署', by: name, note });
+          store.save(d);
+          close();
+          DS.pushProject(proj);
+          S.toast('已批核並套用簽名');
+          renderReview(projectId);
+          if (DS.isConfigured()) startAutoUpload(projectId);
+          return;
+        }
       } else {
-        driveBtns.innerHTML = '';
+        if (!pickedEl) return alert('請選擇簽署人');
+        reviewerId = pickedEl.value;
       }
-    }
 
-    async function runUpload() {
-      syncDriveButtons('busy');
-      if (driveBox) {
-        driveBox.className = 'drive-status busy';
-        driveBox.textContent = '正在產生 3 頁已簽署 PDF...';
-      }
-      try {
-        const res = await generateAndUploadPdf(currentProj, (cls, msg) => {
-          if (driveBox) {
-            driveBox.className = `drive-status ${cls}`;
-            driveBox.textContent = msg;
-          }
-        });
-        currentProj = res.updated;
-        url = await buildApprovedNoticeLink(currentProj);
-        if (urlBox) urlBox.value = url;
-        if (driveBox) {
-          driveBox.className = 'drive-status ok';
-          driveBox.innerHTML = `已自動備份至 Google Drive：<strong>${esc(res.upload.name)}</strong>`;
-        }
-        syncDriveButtons('ok');
-        renderReview(currentProj.id);
-        S.toast('已自動上傳 PDF 至 Google Drive');
-      } catch (err) {
-        if (driveBox) {
-          driveBox.className = 'drive-status err';
-          driveBox.textContent = '自動上傳失敗：' + (err && err.message ? err.message : err);
-        }
-        syncDriveButtons('err');
-      }
-    }
+      const updated = AS.approve(projectId, reviewerId, note);
+      delete sessionReviewerSigns[projectId];
+      close();
+      DS.pushProject(updated);
+      S.toast('已批核並自動簽署於 3 頁 PDF');
+      renderReview(projectId);
 
-    document.getElementById('arDlPdf').addEventListener('click', async () => {
-      const btn = document.getElementById('arDlPdf');
-      const orig = btn.textContent;
-      btn.disabled = true;
-      try {
-        const pdfRes = await PE.generatePdf(currentProj, {
-          isAdminView: true,
-          adminReviewerSign: getReviewerSign(currentProj),
-          onProgress: (cur, total, msg) => {
-            btn.textContent = msg || `產生 ${cur}/${total}...`;
-          }
-        });
-        PE.downloadPdf(pdfRes.blob, pdfRes.filename);
-        S.toast(`已下載 ${pdfRes.filename}`);
-      } catch (err) {
-        alert('產生 PDF 失敗：' + (err && err.message ? err.message : err));
-      } finally {
-        btn.disabled = false;
-        btn.textContent = orig;
+      if (DS.isConfigured()) {
+        startAutoUpload(projectId);
       }
     });
-
-    document.getElementById('arShare').addEventListener('click', async () => {
-      const res = await Share.shareOrCopy(url, `${currentProj.name} — 已批核`);
-      if (res === 'copied') S.toast('已複製通知連結');
-    });
-    document.getElementById('arCopy').addEventListener('click', async () => {
-      if (await Share.copyText(url)) S.toast('已複製通知連結');
-    });
-    const close = () => { modalRoot.innerHTML = ''; };
-    document.getElementById('arClose').addEventListener('click', close);
-    document.getElementById('arBg').addEventListener('click', e => { if (e.target.id === 'arBg') close(); });
-
-    if (currentProj.driveFile?.url && !opts.autoUpload) {
-      syncDriveButtons('ok');
-    } else if (opts.autoUpload && driveConfigured) {
-      await runUpload();
-    } else if (!driveConfigured) {
-      syncDriveButtons('unconfigured');
-    } else {
-      syncDriveButtons('err');
-    }
   }
 
   function openReturnModal(projectId) {
-    const data = AS.load();
-    const p = AS.getProject(data, projectId);
+    const p = AS.getProject(projectId);
     if (!p) return;
-    const cmtEntries = Object.entries(p.comments || {}).filter(([, v]) => String(v || '').trim());
 
     modalRoot.innerHTML = `
       <div class="modal-bg" id="rtBg">
         <div class="modal" role="dialog" aria-modal="true">
           <h2>退回承辦商修改</h2>
-          <p class="sub" style="margin-bottom:10px;">目前已有 <b>${cmtEntries.length}</b> 間泵房填寫了管理員備註。</p>
+          <p class="sub" style="margin-bottom:10px;">退回後承辦商打開同一網站即可直接看到說明並修改重新提交。</p>
           <div class="field">
-            <label class="label">整體說明備註${cmtEntries.length === 0 ? '<span class="req">*</span>' : '<span class="hint">選填</span>'}</label>
-            <textarea class="input input-box" id="rtNote" placeholder="請說明需修改的地方...">${esc(p.reviewNote || '')}</textarea>
+            <label class="label">需修改說明<span class="req">*</span></label>
+            <textarea class="input input-box" id="rtNote" placeholder="例如：請補填第 14 號房壓力讀數、更新檢查日期...">${esc(p.review?.note || '')}</textarea>
           </div>
           <div class="modal-actions">
             <button type="button" class="btn" id="rtCancel">取消</button>
-            <button type="button" class="btn btn-danger" id="rtConfirm">確認退回並產生連結</button>
+            <button type="button" class="btn btn-danger" id="rtConfirm">確認退回</button>
           </div>
         </div>
       </div>`;
@@ -835,52 +805,14 @@
     const close = () => { modalRoot.innerHTML = ''; };
     document.getElementById('rtCancel').addEventListener('click', close);
     document.getElementById('rtBg').addEventListener('click', e => { if (e.target.id === 'rtBg') close(); });
-    document.getElementById('rtConfirm').addEventListener('click', async () => {
+    document.getElementById('rtConfirm').addEventListener('click', () => {
       const note = document.getElementById('rtNote').value.trim();
-      if (!note && cmtEntries.length === 0) {
-        return alert('請填寫整體備註，或先在表格為特定泵房加上備註。');
-      }
+      if (!note) return alert('請填寫需修改說明');
       const updated = AS.returnProject(projectId, note);
-      const reviewerName = data.reviewers[0]?.name || '管理員';
-      const payload = {
-        t: 'return',
-        v: 2,
-        projectId: updated.id,
-        projectName: updated.name,
-        at: new Date().toISOString(),
-        reviewer: reviewerName,
-        note,
-        comments: updated.comments || {}
-      };
-      const url = await Share.buildLink('project.html', payload);
+      DS.pushProject(updated);
+      close();
+      S.toast('已退回給承辦商修改');
       renderReview(projectId);
-
-      modalRoot.innerHTML = `
-        <div class="modal-bg" id="rtResBg">
-          <div class="modal" role="dialog" aria-modal="true">
-            <h2>已退回，請傳送連結給承辦商</h2>
-            <p class="sub" style="margin-bottom:10px;">承辦商打開連結後即可看到全部退回備註並修改重新提交。</p>
-            <div class="field">
-              <textarea class="input input-box" readonly style="font-size:12px;word-break:break-all;min-height:80px;">${esc(url)}</textarea>
-            </div>
-            <div class="row" style="gap:8px;">
-              <button type="button" class="btn btn-primary" id="rtShare" style="flex:1;">分享給承辦商</button>
-              <button type="button" class="btn" id="rtCopy">複製連結</button>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn" id="rtDone">完成</button>
-            </div>
-          </div>
-        </div>`;
-      document.getElementById('rtShare').addEventListener('click', async () => {
-        if ((await Share.shareOrCopy(url, `${updated.name} — 退回修改`)) === 'copied') S.toast('已複製連結');
-      });
-      document.getElementById('rtCopy').addEventListener('click', async () => {
-        if (await Share.copyText(url)) S.toast('已複製連結');
-      });
-      const done = () => { modalRoot.innerHTML = ''; };
-      document.getElementById('rtDone').addEventListener('click', done);
-      document.getElementById('rtResBg').addEventListener('click', e => { if (e.target.id === 'rtResBg') done(); });
     });
   }
 
@@ -910,24 +842,24 @@
             <button type="button" class="btn btn-sm btn-danger" data-del-rv="${esc(r.id)}">刪</button>
           </div>
         </div>`;
-    }).join('') : `<p class="sub" style="padding:12px 0;">尚未新增任何簽署人，請按上方「＋ 新增簽署人」直接在網站內簽名或上傳簽名圖片。</p>`;
+    }).join('') : `<p class="sub" style="padding:12px 0;">尚未儲存簽署人（批核時亦可直接手寫並勾選「記住此簽名」）。</p>`;
 
     app.innerHTML = `
       <div class="card card-head card-head-admin">
-        <h1>管理員簽名與系統設定</h1>
-        <p class="sub">所有簽署人原始簽名只儲存在這部電腦的瀏覽器內；批核後只有「已批核簽署的 PDF 副本」會備份至你的 Google Drive。</p>
+        <h1>管理員簽名與雲端設定</h1>
+        <p class="sub">原始簽名只儲存在這部電腦的瀏覽器內；啟用 Google Apps Script 後，承辦商與管理員之間可<strong>免匯入跨裝置自動同步</strong>，批核後並自動存 PDF 副本至你的 Google Drive。</p>
       </div>
 
       <div class="card">
         <div class="row-between" style="margin-bottom:10px;">
-          <h2 style="margin:0;">Google Drive 自動存檔設定</h2>
+          <h2 style="margin:0;">Google Drive 自動存檔與跨裝置同步</h2>
           <div class="row">
             <span class="chip ${driveCfg.url ? 'chip-ok' : 'chip-warn'}">${driveCfg.url ? '已設定網址' : '尚未設定'}</span>
             <span class="chip">${esc(srcLabel)}</span>
           </div>
         </div>
         <p class="sub" style="margin-bottom:12px;">
-          採用與 TS8 Manager 相同的 Google Apps Script Web App 模式，批核後免登入自動上傳 PDF 並更新共用存檔清單。
+          部署 <code>Code.gs</code> 後，承辦商填寫／提交會自動同步到管理員審批中心（免傳連結、免匯入），管理員批核後自動把已簽署 3 頁 PDF 存進你的 Google Drive 資料夾。
         </p>
 
         <div class="field">
@@ -952,7 +884,7 @@
           <ol>
             <li>前往 <a href="https://script.google.com/" target="_blank" rel="noopener">script.google.com</a> 建立新專案，將專案根目錄的 <code>Code.gs</code> 完整貼上並儲存。</li>
             <li>按右上角「<strong>部署 → 新增部署</strong>」，類型選「<strong>網頁應用程式</strong>」；執行身分選「<strong>我</strong>」，誰可以存取選「<strong>所有人（Anyone）</strong>」。</li>
-            <li>複製部署完成的 <code>.../exec</code> 網址，貼到上方欄位按「儲存並測試連線」；如需讓全部裝置共用同一組設定，可同步填入 repo 的 <code>config.js</code>。</li>
+            <li>複製部署完成的 <code>.../exec</code> 網址，貼到上方欄位按「儲存並測試連線」；如需讓全部裝置共用，同步填入 repo 的 <code>config.js</code> 即可。</li>
           </ol>
         </details>
       </div>
@@ -966,16 +898,15 @@
       </div>
 
       <div class="card">
-        <h2>管理員資料備份</h2>
+        <h2>簽名設定備份</h2>
         <div class="banner banner-warn">警告：備份 JSON 檔案<strong>內含管理員簽名圖片</strong>，請妥善保管，切勿上傳至公開 GitHub 儲存庫。</div>
         <div class="row">
-          <button type="button" class="btn btn-sm" id="btnExportAdmin">匯出管理員備份 JSON</button>
-          <button type="button" class="btn btn-sm" id="btnImportAdmin">匯入管理員備份 JSON</button>
+          <button type="button" class="btn btn-sm" id="btnExportAdmin">匯出簽名設定備份</button>
+          <button type="button" class="btn btn-sm" id="btnImportAdmin">還原簽名設定備份</button>
         </div>
       </div>
     `;
 
-    // Google Drive 設定事件
     document.getElementById('btnDriveSaveTest').addEventListener('click', async () => {
       const urlVal = document.getElementById('driveUrlInput').value.trim();
       const secretVal = document.getElementById('driveSecretInput').value.trim() || 'pump-room-upload-2026';
@@ -999,15 +930,19 @@
       }
       if (info.mode === 'pump-room') {
         DS.saveLocalConfig({ url: urlVal, secret: secretVal, folderUrl: info.folderUrl || '' });
+        const ver = Number(info.raw?.version || 1);
+        const syncNote = ver >= 2
+          ? `（專案 ${info.raw?.projectCount ?? 0} 個 · PDF 存檔 ${info.archiveCount || 0} 份，已啟用跨裝置即時同步）`
+          : `（PDF 存檔 ${info.archiveCount || 0} 份；提示：請貼上最新 Code.gs v2 並重新部署以啟用跨裝置同步）`;
         resBox.className = 'drive-status ok';
-        resBox.innerHTML = `連線成功！已連接「pump-room-drive」端點（目前存檔 ${info.archiveCount || 0} 份）。${info.folderUrl ? ` <a href="${esc(info.folderUrl)}" target="_blank" rel="noopener" style="font-weight:700;">開啟資料夾 →</a>` : ''}`;
+        resBox.innerHTML = `連線成功！${esc(syncNote)}${info.folderUrl ? ` <a href="${esc(info.folderUrl)}" target="_blank" rel="noopener" style="font-weight:700;">開啟資料夾 →</a>` : ''}`;
         S.toast('Google Drive 連線成功');
       } else if (info.mode === 'ts8-legacy') {
         resBox.className = 'drive-status warn';
-        resBox.textContent = '已連上舊版 TS8 端點（可上傳單一 PDF，但不支援共用存檔清單 ?op=archive）；建議部署本專案的 Code.gs 以啟用完整自動存檔清單。';
+        resBox.textContent = '已連上舊版 TS8 端點；請部署本專案的 Code.gs 以啟用跨裝置同步與自動存檔清單。';
       } else {
         resBox.className = 'drive-status warn';
-        resBox.textContent = '已收到伺服器回應，但未識別為 pump-room-drive 端點，請確認部署的是本專案的 Code.gs。';
+        resBox.textContent = '已收到回應，但未識別為 pump-room-drive 端點，請確認部署的是本專案的 Code.gs。';
       }
     });
 
@@ -1032,7 +967,7 @@
 
     document.getElementById('btnExportAdmin').addEventListener('click', () => {
       const d = S.todayISO();
-      S.download(JSON.stringify(AS.load(), null, 2), `pump-room-admin-backup-${d}.json`, 'application/json');
+      S.download(JSON.stringify(AS.load(), null, 2), `pump-room-signatures-${d}.json`, 'application/json');
     });
     document.getElementById('btnImportAdmin').addEventListener('click', () => {
       document.getElementById('adminBackupFile').click();
@@ -1113,23 +1048,6 @@
     });
   }
 
-  // 全域檔案匯入監聽
-  document.getElementById('adminImportFile').addEventListener('change', e => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const payload = JSON.parse(String(reader.result || ''));
-        handleIncomingPayload(payload);
-      } catch (err) {
-        alert('JSON 檔案格式不正確');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  });
-
   document.getElementById('adminBackupFile').addEventListener('change', e => {
     const file = e.target.files[0];
     if (!file) return;
@@ -1137,17 +1055,13 @@
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || ''));
-        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.projects)) {
-          throw new Error('格式不正確');
-        }
-        if (!confirm('匯入備份會覆蓋此裝置目前的管理員設定、簽署人與審批收件匣，確定繼續嗎？')) return;
+        if (!parsed || typeof parsed !== 'object') throw new Error('格式不正確');
         const cur = AS.load();
         AS.save({
           settings: parsed.settings || cur.settings,
-          reviewers: Array.isArray(parsed.reviewers) ? parsed.reviewers : cur.reviewers,
-          projects: parsed.projects
+          reviewers: Array.isArray(parsed.reviewers) ? parsed.reviewers : cur.reviewers
         });
-        S.toast('已還原管理員備份');
+        S.toast('已還原簽名設定');
         renderSettings();
       } catch (err) {
         alert('備份檔案格式不正確');

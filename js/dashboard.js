@@ -1,5 +1,5 @@
 /**
- * 承辦商主頁：巡查專案列表、建立專案（選創建日期）、設定 QR 掃碼預設專案、顯示 Google Drive 已批核存檔
+ * 承辦商主頁：巡查專案列表、建立專案、自動同步雲端與 Google Drive 已批核存檔
  */
 (() => {
   const S = window.Store;
@@ -9,6 +9,7 @@
   const modalRoot = document.getElementById('modalRoot');
 
   let data = S.load();
+  let syncStatus = DS && DS.isConfigured() ? 'busy' : 'local';
   let archiveState = {
     ...(DS ? DS.getCachedArchive() : { items: [], folderUrl: '' }),
     loading: false,
@@ -24,9 +25,17 @@
   }
 
   function driveUrlForProject(p) {
+    if (p.driveFile && p.driveFile.url) return p.driveFile.url;
     if (p.review && p.review.driveUrl) return p.review.driveUrl;
     const matched = (archiveState.items || []).find(it => String(it.projectId || '') === String(p.id));
     return matched ? matched.url : '';
+  }
+
+  function syncPillHTML() {
+    if (!DS || !DS.isConfigured()) return `<span class="sync-pill">本機模式</span>`;
+    if (syncStatus === 'busy') return `<span class="sync-pill busy">雲端同步中...</span>`;
+    if (syncStatus === 'ok') return `<span class="sync-pill ok">雲端已同步</span>`;
+    return `<span class="sync-pill warn">暫用本機資料</span>`;
   }
 
   function renderProjectCard(p) {
@@ -90,7 +99,7 @@
     if (!configured && items.length === 0) {
       bodyHTML = `
         <p class="sub">
-          尚未連接 Google Drive 自動存檔。管理員可於 <a href="admin.html?view=settings">管理員 → 簽名與設定</a> 貼上部署好的 Apps Script 網址啟用（與 TS8 Manager 相同模式）。
+          尚未連接 Google Drive 自動存檔與跨裝置同步。管理員可於 <a href="admin.html?view=settings">管理員 → 簽名與設定</a> 貼上一次性的 Apps Script 網址啟用。
         </p>`;
     } else if (archiveState.error && items.length === 0) {
       bodyHTML = `<div class="drive-status warn">${esc(archiveState.error)}</div>`;
@@ -158,8 +167,9 @@
         <div class="row-between" style="align-items:flex-start;">
           <div>
             <h1>香港理工大學消防泵房巡查</h1>
-            <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · 以專案管理每次 45 間泵房巡查</p>
+            <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · 填寫完成提交後直接送交管理員審批</p>
           </div>
+          ${syncPillHTML()}
         </div>
         <div class="row" style="margin-top:16px;gap:10px;">
           <button type="button" class="btn btn-primary" data-act="new" style="flex:1 1 150px;">＋ 新增巡查專案</button>
@@ -182,30 +192,42 @@
       <div class="card">
         <h2>資料管理</h2>
         <div class="row">
-          <button type="button" class="btn btn-sm" data-act="export">匯出全部資料 (JSON)</button>
-          <button type="button" class="btn btn-sm" data-act="import">匯入 / 合併資料</button>
+          <button type="button" class="btn btn-sm" data-act="export">匯出備份 (JSON)</button>
+          <button type="button" class="btn btn-sm" data-act="import">還原備份</button>
           <button type="button" class="btn btn-sm btn-text" data-act="sample">載入示範專案</button>
         </div>
-        <p class="sub" style="margin-top:8px;">資料只儲存在目前裝置的瀏覽器，換手機或電腦前請先匯出 JSON 備份；已批核 PDF 存檔清單由 Google Drive 同步。</p>
+        <p class="sub" style="margin-top:8px;">
+          ${DS && DS.isConfigured()
+            ? '已啟用雲端同步：填寫與提交的專案會自動同步至管理員審批中心，已批核 PDF 存檔由 Google Drive 管理。'
+            : '同一裝置的承辦商與管理員畫面即時互通；如需跨裝置同步與自動存檔 PDF，請於管理員設定頁啟用 Google Drive。'}
+        </p>
       </div>
 
       <p class="page-foot">
-        <a href="admin.html">管理員入口（審批與簽名）</a> · <a href="report.html?project=sample">預覽示範報表</a>
+        <a href="admin.html">管理員審批中心</a> · <a href="report.html?project=sample">預覽示範報表</a>
       </p>
     `;
   }
 
-  async function refreshArchive() {
+  async function syncCloud() {
     if (!DS || !DS.isConfigured()) return;
+    syncStatus = 'busy';
     archiveState.loading = true;
     archiveState.error = '';
     render();
-    const res = await DS.fetchArchive();
+    const res = await DS.pullProjects();
     archiveState.loading = false;
-    archiveState.items = res.items || [];
+    data = S.load();
+    archiveState.items = res.archive || DS.getCachedArchive().items || [];
     archiveState.folderUrl = res.folderUrl || archiveState.folderUrl || '';
     archiveState.mode = res.mode || '';
-    archiveState.error = res.ok ? '' : (res.error || '');
+    if (res.ok) {
+      syncStatus = 'ok';
+      archiveState.error = '';
+    } else {
+      syncStatus = 'warn';
+      archiveState.error = res.error || '';
+    }
     render();
   }
 
@@ -258,7 +280,9 @@
       if (e.target.id === 'newModalBg') close();
     });
 
-    document.getElementById('npCreate').addEventListener('click', () => {
+    document.getElementById('npCreate').addEventListener('click', async () => {
+      const btn = document.getElementById('npCreate');
+      btn.disabled = true;
       const createdDate = dateEl.value || S.todayISO();
       const name = nameEl.value.trim() || S.monthTitle(createdDate);
       const inspector = document.getElementById('npInspector').value.trim() || S.DEFAULT_INSPECTOR;
@@ -269,6 +293,9 @@
       data.activeProjectId = p.id;
       S.save(data);
       S.setInspector(inspector);
+      if (DS && DS.isConfigured()) {
+        await Promise.race([DS.pushProject(p), new Promise(r => setTimeout(r, 2000))]);
+      }
       location.href = `project.html?id=${encodeURIComponent(p.id)}`;
     });
   }
@@ -289,7 +316,7 @@
     if (act === 'new') {
       openNewProjectModal();
     } else if (act === 'refresh-archive') {
-      refreshArchive();
+      syncCloud();
     } else if (act === 'export') {
       const d = S.todayISO();
       S.download(JSON.stringify(data, null, 2), `pump-room-projects-${d}.json`, 'application/json');
@@ -303,6 +330,7 @@
       }
       data.activeProjectId = existing.id;
       S.save(data);
+      if (DS && DS.isConfigured()) DS.pushProject(existing);
       render();
       S.toast('已載入示範專案（2026年10月）');
     }
@@ -332,6 +360,6 @@
 
   render();
   if (DS && DS.isConfigured()) {
-    refreshArchive();
+    syncCloud();
   }
 })();

@@ -1,5 +1,5 @@
 /**
- * 專案詳情頁（承辦商端）：45 間進度、接收管理員退回/批核連結、顯示 Google Drive 已批核 PDF、提交審批與簽名產生連結
+ * 專案詳情頁（承辦商端）：45 間進度、簽名後直接提交至管理員審批中心（免複製長連結、免手動匯入）
  */
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
@@ -24,6 +24,7 @@
   }
 
   function currentDriveUrl() {
+    if (project?.driveFile?.url) return project.driveFile.url;
     if (project?.review?.driveUrl) return project.review.driveUrl;
     if (archiveDriveUrl) return archiveDriveUrl;
     const matched = DS && project ? DS.findByProjectId(project.id) : null;
@@ -31,7 +32,7 @@
   }
 
   async function init() {
-    // 檢查網址是否帶有管理員回傳的 #p= 通知
+    // 保留舊版 #p= 通知相容性
     if (location.hash && location.hash.includes('#p=')) {
       try {
         const payload = await Share.decode(location.hash);
@@ -53,11 +54,22 @@
       project = S.getProject(data, params.get('id'));
     }
 
+    if (!project && DS && DS.isConfigured() && params.get('id')) {
+      app.innerHTML = `<div class="card card-head"><h1>正在讀取雲端專案...</h1></div>`;
+      const pull = await DS.pullProjects();
+      data = S.load();
+      project = S.getProject(data, params.get('id'));
+      if (pull.ok) {
+        const found = (pull.archive || []).find(it => String(it.projectId || '') === String(params.get('id')));
+        if (found?.url) archiveDriveUrl = found.url;
+      }
+    }
+
     if (!project) {
       app.innerHTML = `
         <div class="card card-head">
           <h1>找不到此專案</h1>
-          <p class="sub">${esc(adminMessageError || '此裝置上找不到指定的巡查專案，可能是在另一部裝置建立的。')}</p>
+          <p class="sub">${esc(adminMessageError || '此裝置上找不到指定的巡查專案，可能已被刪除或尚未同步。')}</p>
           <p style="margin-top:16px;"><a class="btn btn-primary" href="index.html">返回專案列表</a></p>
         </div>`;
       return;
@@ -66,13 +78,16 @@
     document.title = `${project.name} · 消防泵房巡查`;
     render();
 
-    // 若已批核或尚未有本地 Drive 連結，背景查詢共用存檔清單
-    if (DS && DS.isConfigured() && !currentDriveUrl()) {
-      const res = await DS.fetchArchive();
-      if (res.ok && project) {
-        const found = (res.items || []).find(it => String(it.projectId || '') === String(project.id));
-        if (found && found.url) {
-          archiveDriveUrl = found.url;
+    if (DS && DS.isConfigured()) {
+      const pull = await DS.pullProjects();
+      if (pull.ok) {
+        data = S.load();
+        const latest = S.getProject(data, project.id);
+        const found = (pull.archive || []).find(it => String(it.projectId || '') === String(project.id));
+        const newDriveUrl = found?.url || '';
+        if (pull.changed || (newDriveUrl && newDriveUrl !== archiveDriveUrl)) {
+          if (latest) project = latest;
+          if (newDriveUrl) archiveDriveUrl = newDriveUrl;
           render();
         }
       }
@@ -87,8 +102,8 @@
       return `
         <div class="banner banner-bad">
           <strong>管理員已退回修改</strong>（${esc(rev.reviewer || '管理員')} · ${esc(S.fmtDateTime(rev.at))}）
-          ${rev.note ? `<div style="margin-top:4px;">整體備註：${esc(rev.note)}</div>` : ''}
-          ${commentCount ? `<div style="margin-top:4px;">共 <b>${commentCount}</b> 間泵房有個別備註，請依下方標示修改後重新提交。</div>` : ''}
+          ${rev.note ? `<div style="margin-top:4px;">說明：${esc(rev.note)}</div>` : ''}
+          ${commentCount ? `<div style="margin-top:4px;">共 <b>${commentCount}</b> 間泵房有個別備註，請修改後重新提交。</div>` : ''}
         </div>`;
     }
     if (p.status === 'submitted') {
@@ -97,10 +112,10 @@
           <div class="row-between" style="gap:8px;">
             <div>
               <strong>已於 ${esc(S.fmtDateTime(p.submission?.at))} 提交審批（第 ${p.submitCount || 1} 次）</strong>
-              <div style="font-size:13px;">等待管理員審批，目前表單已鎖定。</div>
+              <div style="font-size:13px;">專案已直接送至管理員審批中心，等待簽署。</div>
             </div>
             <div class="row">
-              <button type="button" class="btn btn-sm btn-primary" data-act="reshare">再次分享連結</button>
+              <a class="btn btn-sm btn-dark" href="admin.html?review=${encodeURIComponent(p.id)}">前往管理員審批 →</a>
               <button type="button" class="btn btn-sm" data-act="withdraw">撤回修改</button>
             </div>
           </div>
@@ -113,7 +128,7 @@
           <div class="row-between" style="gap:10px;">
             <div>
               <strong>已由 ${esc(rev.reviewer || '管理員')} 於 ${esc(S.fmtDateTime(rev.at))} 批核</strong>
-              <div style="font-size:13px;">${driveUrl ? '已批核並簽署的 PDF 副本已存檔至 Google Drive。' : '已簽署的 PDF 報表由管理員端輸出及存檔。'}</div>
+              <div style="font-size:13px;">${driveUrl ? '已批核並簽署的 PDF 副本已存檔至 Google Drive。' : '已簽署的 PDF 報表可於管理員審批中心檢視或下載。'}</div>
             </div>
             ${driveUrl ? `<a class="btn btn-sm btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener">開啟已批核 PDF（Google Drive）</a>` : ''}
           </div>
@@ -216,7 +231,7 @@
         <div class="card">
           <h2>提交給管理員審批</h2>
           <p class="sub" style="margin-bottom:12px;">
-            簽署後會產生一條包含本專案所有記錄與簽名的連結，直接透過 WhatsApp 或電郵傳給管理員審批。
+            簽署確認後，此專案與完整 3 頁 PDF 報表會<strong>直接送至管理員審批中心</strong>（免複製長連結、免手動匯入）。
           </p>
           <button type="button" class="btn btn-primary btn-block" data-act="submit-modal">
             ${p.status === 'returned' ? '重新提交審批' : '提交審批'}
@@ -268,6 +283,7 @@
       p.updatedAt = new Date().toISOString();
       S.save(data);
       S.setInspector(p.inspector);
+      if (DS && DS.isConfigured()) DS.pushProject(p);
       close();
       document.title = `${p.name} · 消防泵房巡查`;
       render();
@@ -313,7 +329,7 @@
           </div>
           <div class="modal-actions">
             <button type="button" class="btn" id="subCancel">取消</button>
-            <button type="button" class="btn btn-primary" id="subConfirm">確認提交並產生連結</button>
+            <button type="button" class="btn btn-primary" id="subConfirm">確認提交審批</button>
           </div>
         </div>
       </div>`;
@@ -327,6 +343,7 @@
     document.getElementById('subBg').addEventListener('click', e => { if (e.target.id === 'subBg') close(); });
 
     document.getElementById('subConfirm').addEventListener('click', async () => {
+      const btn = document.getElementById('subConfirm');
       const name = document.getElementById('subName').value.trim();
       const org = document.getElementById('subOrg').value.trim() || S.DEFAULT_CONTRACTOR;
       const note = document.getElementById('subNote').value.trim();
@@ -334,6 +351,9 @@
       if (!name) return alert('請填寫巡查人員姓名');
       if (!sign) return alert('請先簽名再提交');
       if (st.missing.length && !confirm(`尚有 ${st.missing.length} 間泵房未巡查，確定仍要提交審批嗎？`)) return;
+
+      btn.disabled = true;
+      btn.textContent = '提交中...';
 
       const nowIso = new Date().toISOString();
       p.contractorOrg = org;
@@ -347,33 +367,36 @@
       S.save(data);
       S.setInspector(name);
 
+      let cloudOk = false;
+      let cloudErr = '';
+      if (DS && DS.isConfigured()) {
+        const res = await DS.pushProject(p);
+        cloudOk = Boolean(res.ok);
+        cloudErr = res.error || '';
+      }
+
       render();
-      await openShareResultModal();
+      openSubmittedModal(cloudOk, cloudErr);
     });
   }
 
-  async function openShareResultModal() {
+  function openSubmittedModal(cloudOk, cloudErr) {
     const p = project;
-    const payload = { t: 'submit', v: 2, project: S.exportForSubmit(p) };
-    const url = await Share.buildLink('admin.html', payload);
-    const len = url.length;
+    const shortAdminUrl = new URL(`admin.html?review=${encodeURIComponent(p.id)}`, location.href).href;
+    const msg = DS && DS.isConfigured()
+      ? (cloudOk
+          ? '專案已自動同步至雲端，管理員打開審批中心即可直接看到完整 3 頁 PDF 並簽名批核。'
+          : `本機已提交成功（雲端同步暫時失敗：${cloudErr || '請檢查網路'}）。`)
+      : '專案已直接送至本機管理員審批中心（若要跨手機／電腦自動同步，請於管理員設定頁啟用 Google Drive 雲端同步）。';
 
     modalRoot.innerHTML = `
       <div class="modal-bg" id="resBg">
         <div class="modal" role="dialog" aria-modal="true">
-          <h2>請把提交連結傳給管理員</h2>
-          <p class="sub" style="margin-bottom:10px;">
-            管理員打開連結後，即可查看全部 45 間記錄、簽名並進行批核或退回。
-          </p>
-          ${len > 15000 ? `<div class="banner banner-warn">連結較長（${len} 字元），部分通訊軟體可能會截斷，建議同時下載 JSON 檔傳給管理員。</div>` : ''}
-          <div class="field">
-            <label class="label">提交連結<span class="hint">${len} 字元</span></label>
-            <textarea class="input input-box" id="shareUrlBox" readonly style="font-size:12px;word-break:break-all;min-height:84px;">${esc(url)}</textarea>
-          </div>
-          <div class="row" style="gap:8px;">
-            <button type="button" class="btn btn-primary" id="btnShareLink" style="flex:1;">分享給管理員</button>
-            <button type="button" class="btn" id="btnCopyLink">複製連結</button>
-            <button type="button" class="btn" id="btnDlJson">下載 JSON 檔</button>
+          <h2>已提交審批！</h2>
+          <p class="sub" style="margin-bottom:14px;">${esc(msg)}</p>
+          <div class="row" style="gap:8px;margin-bottom:10px;">
+            <a class="btn btn-dark" href="admin.html?review=${encodeURIComponent(p.id)}" style="flex:1;">前往管理員檢視 PDF →</a>
+            <button type="button" class="btn" id="btnCopyShortUrl">複製審批頁連結</button>
           </div>
           <div class="modal-actions">
             <button type="button" class="btn" id="resClose">完成</button>
@@ -381,17 +404,8 @@
         </div>
       </div>`;
 
-    document.getElementById('btnShareLink').addEventListener('click', async () => {
-      const res = await Share.shareOrCopy(url, `${p.name} — 提交審批`);
-      if (res === 'copied') S.toast('已複製連結');
-    });
-    document.getElementById('btnCopyLink').addEventListener('click', async () => {
-      const ok = await Share.copyText(url);
-      if (ok) S.toast('已複製連結');
-    });
-    document.getElementById('btnDlJson').addEventListener('click', () => {
-      const safe = p.name.replace(/[\\/:*?"<>|]+/g, '_').trim();
-      S.download(JSON.stringify(payload, null, 2), `${safe}-submit.json`, 'application/json');
+    document.getElementById('btnCopyShortUrl').addEventListener('click', async () => {
+      if (await Share.copyText(shortAdminUrl)) S.toast('已複製審批頁連結');
     });
     const close = () => { modalRoot.innerHTML = ''; };
     document.getElementById('resClose').addEventListener('click', close);
@@ -405,14 +419,13 @@
 
     if (act === 'submit-modal') {
       openSubmitModal();
-    } else if (act === 'reshare') {
-      await openShareResultModal();
     } else if (act === 'withdraw') {
       if (!confirm('確定要撤回修改嗎？專案會變回草稿狀態，需要重新提交審批。')) return;
       project.status = 'draft';
       project.updatedAt = new Date().toISOString();
       project.history.push({ at: project.updatedAt, action: '承辦商撤回修改', by: project.inspector, note: '' });
       S.save(data);
+      if (DS && DS.isConfigured()) DS.pushProject(project);
       render();
       S.toast('已撤回，現在可以繼續修改');
     } else if (act === 'edit-meta') {
@@ -423,9 +436,13 @@
       S.toast('已設為掃碼預設專案');
     } else if (act === 'delete') {
       if (!confirm(`確定要刪除「${project.name}」及其全部巡查記錄？此操作無法復原。`)) return;
-      data.projects = data.projects.filter(x => x.id !== project.id);
-      if (data.activeProjectId === project.id) data.activeProjectId = data.projects[0]?.id || null;
+      const delId = project.id;
+      data.projects = data.projects.filter(x => x.id !== delId);
+      if (data.activeProjectId === delId) data.activeProjectId = data.projects[0]?.id || null;
       S.save(data);
+      if (DS && DS.isConfigured()) {
+        await Promise.race([DS.deleteRemoteProject(delId), new Promise(r => setTimeout(r, 1500))]);
+      }
       location.href = 'index.html';
     }
   });

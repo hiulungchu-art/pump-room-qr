@@ -78,24 +78,28 @@ window.ReportRender = (() => {
       ? opts.repSignUrl
       : signUrlFor(project.submission?.sign, signFormat);
 
-    const st = isAdminView ? (project.adminStatus || project.status) : project.status;
+    const st = isAdminView ? (project.status || project.adminStatus) : project.status;
     let recvOrg = S.DEFAULT_RECV_ORG;
     let recvName = S.DEFAULT_RECV_NAME;
     let recvSignHTML = '';
 
-    if (isAdminView && st === 'approved' && project.approval) {
-      recvOrg = project.approval.reviewerOrg || S.DEFAULT_RECV_ORG;
-      recvName = project.approval.reviewerName || S.DEFAULT_RECV_NAME;
+    const approvalInfo = project.review?.status === 'approved'
+      ? { reviewerOrg: project.review.reviewerOrg, reviewerName: project.review.reviewer, at: project.review.at }
+      : (project.approval || null);
+
+    if (isAdminView && st === 'approved' && approvalInfo) {
+      recvOrg = approvalInfo.reviewerOrg || S.DEFAULT_RECV_ORG;
+      recvName = approvalInfo.reviewerName || S.DEFAULT_RECV_NAME;
       const imgUrl = opts.recvSignUrl !== undefined
         ? opts.recvSignUrl
         : signUrlFor(opts.adminReviewerSign, signFormat);
       if (imgUrl) {
         recvSignHTML = `<img class="pdf-sign-img" src="${imgUrl}" alt="Reviewer Signature" />`;
       }
-    } else if (!isAdminView && st === 'approved' && project.review) {
-      recvOrg = project.review.reviewerOrg || S.DEFAULT_RECV_ORG;
-      recvName = project.review.reviewer || S.DEFAULT_RECV_NAME;
-      const dStr = S.fmtDateShort(project.review.at);
+    } else if (!isAdminView && st === 'approved' && approvalInfo) {
+      recvOrg = approvalInfo.reviewerOrg || S.DEFAULT_RECV_ORG;
+      recvName = approvalInfo.reviewerName || S.DEFAULT_RECV_NAME;
+      const dStr = S.fmtDateShort(approvalInfo.at);
       recvSignHTML = `<span style="position:absolute;left:calc(100% + 10px);bottom:1px;font-size:6.8pt;color:#166534;white-space:nowrap;">已批核 ${esc(dStr)}</span>`;
     }
 

@@ -5,8 +5,10 @@
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
+  const DS = window.DriveSync;
   const esc = S.escapeHtml;
   const app = document.getElementById('app');
+  let dirty = false;
 
   const OPTS = [
     { v: '✓', t: '良好', cls: 'on-ok' },
@@ -255,7 +257,7 @@
       ${locked ? '' : '<button type="button" class="btn btn-primary btn-block" data-act="submit">儲存此泵房記錄</button>'}
       <p class="row-between" style="margin-top:14px;">
         <a class="btn btn-text" href="project.html?id=${encodeURIComponent(project.id)}">← 返回專案</a>
-        <span class="sub">資料儲存在此裝置</span>
+        <span class="sub">${DS && DS.isConfigured() ? '雲端自動同步' : '本機儲存'}</span>
       </p>
     `;
   }
@@ -328,6 +330,8 @@
     project.updatedAt = new Date().toISOString();
     S.save(data);
     S.setInspector(draft.inspector.trim());
+    dirty = false;
+    if (DS && DS.isConfigured()) DS.pushProject(project);
     renderDone();
   }
 
@@ -351,6 +355,7 @@
     const el = e.target;
     const f = el.dataset.f;
     if (!f) return;
+    dirty = true;
     if (f === 'reading') draft.readings[Number(el.dataset.i)] = el.value;
     else if (f === 'qty') draft.qty[el.dataset.k] = el.value;
     else if (f === 'readingCheck') draft.readingCheck = el.checked ? '✓' : '';
@@ -394,4 +399,14 @@
   document.title = `#${room.id} ${room.roomNo} · 泵房巡查`;
   draft = makeDraft();
   renderForm();
+  if (DS && DS.isConfigured()) {
+    DS.pullProjects().then(res => {
+      if (res.ok && res.changed && !dirty) {
+        data = S.load();
+        project = S.resolveProject(data, params.get('project')) || project;
+        draft = makeDraft();
+        renderForm();
+      }
+    });
+  }
 })();

@@ -1,6 +1,7 @@
 /**
- * 管理員端獨立資料儲存層（localStorage key: pumpqr_admin_v2）
- * 管理員簽名僅存於管理員自己瀏覽器，絕不放入分享連結或提交 JSON
+ * 管理員端儲存層：
+ * - 專案資料已統一存放於 window.Store（pumpqr_v2），承辦商提交後免匯入直接出現在管理員審批中心
+ * - pumpqr_admin_v2 僅保留管理員本機的授權簽署人與簽名（絕不放進分享連結或上傳雲端）
  */
 window.AdminStore = (() => {
   const KEY = 'pumpqr_admin_v2';
@@ -8,8 +9,7 @@ window.AdminStore = (() => {
   function emptyState() {
     return {
       settings: { defaultOrg: '香港理工大學職員' },
-      reviewers: [],
-      projects: []
+      reviewers: []
     };
   }
 
@@ -21,8 +21,7 @@ window.AdminStore = (() => {
         if (d && typeof d === 'object') {
           return {
             settings: { defaultOrg: '香港理工大學職員', ...(d.settings || {}) },
-            reviewers: Array.isArray(d.reviewers) ? d.reviewers : [],
-            projects: Array.isArray(d.projects) ? d.projects : []
+            reviewers: Array.isArray(d.reviewers) ? d.reviewers : []
           };
         }
       }
@@ -31,31 +30,38 @@ window.AdminStore = (() => {
   }
 
   function save(data) {
-    localStorage.setItem(KEY, JSON.stringify(data));
+    localStorage.setItem(KEY, JSON.stringify({
+      settings: data.settings || { defaultOrg: '香港理工大學職員' },
+      reviewers: Array.isArray(data.reviewers) ? data.reviewers : []
+    }));
   }
 
-  // 管理員界面已改為公開免密碼，保留介面相容性
+  // 管理員界面已公開免密碼，保留介面相容性
   function isUnlocked() { return true; }
   function unlock() {}
   function lock() {}
 
-  function getProject(data, id) {
-    return (data.projects || []).find(p => p.id === id) || null;
+  function S() { return window.Store; }
+
+  function listProjects() {
+    return [...(S().load().projects || [])];
   }
 
-  /**
-   * 匯入承辦商提交的專案（payload = { t:'submit', v:2, project } 或純 project）
-   * 回傳 { project, wasApproved, isUpdate }
-   */
+  function getProject(dataOrId, maybeId) {
+    const id = maybeId !== undefined ? maybeId : dataOrId;
+    return S().getProject(S().load(), id);
+  }
+
+  /** 相容舊版 #p= 提交連結：直接合併寫入統一 Store */
   function importSubmission(payload) {
     const src = payload && payload.project ? payload.project : payload;
     if (!src || !src.id || !src.entries) {
       throw new Error('提交資料格式不正確');
     }
-    const data = load();
+    const store = S();
+    const data = store.load();
     const nowIso = new Date().toISOString();
-    const exist = getProject(data, src.id);
-    const wasApproved = Boolean(exist && exist.adminStatus === 'approved');
+    const exist = store.getProject(data, src.id);
     const submitter = src.submission?.name || src.inspector || '承辦商';
 
     if (exist) {
@@ -65,19 +71,17 @@ window.AdminStore = (() => {
       exist.contractorOrg = src.contractorOrg || exist.contractorOrg;
       exist.inspector = src.inspector || exist.inspector;
       exist.entries = JSON.parse(JSON.stringify(src.entries || {}));
-      exist.submission = src.submission ? JSON.parse(JSON.stringify(src.submission)) : null;
-      exist.report = src.report ? JSON.parse(JSON.stringify(src.report)) : { pageDates: {} };
+      exist.submission = src.submission ? JSON.parse(JSON.stringify(src.submission)) : exist.submission;
+      exist.report = src.report ? JSON.parse(JSON.stringify(src.report)) : (exist.report || { pageDates: {} });
       exist.submitCount = src.submitCount || (exist.submitCount || 0) + 1;
-      exist.adminStatus = 'pending';
-      exist.approval = null;
+      exist.status = 'submitted';
+      exist.review = null;
       exist.driveFile = null;
-      exist.comments = {};
-      exist.reviewNote = '';
-      exist.receivedAt = nowIso;
+      exist.updatedAt = nowIso;
       if (!Array.isArray(exist.history)) exist.history = [];
       exist.history.push({ at: nowIso, action: `收到第 ${exist.submitCount} 次提交`, by: submitter, note: exist.submission?.note || '' });
-      save(data);
-      return { project: exist, wasApproved, isUpdate: true };
+      store.save(data);
+      return { project: exist, isUpdate: true };
     }
 
     const proj = {
@@ -85,75 +89,92 @@ window.AdminStore = (() => {
       name: src.name || '未命名專案',
       createdDate: src.createdDate || nowIso.slice(0, 10),
       year: src.year || nowIso.slice(0, 4),
-      contractorOrg: src.contractorOrg || 'RNB Engineering Hong Kong Limited 創基工程',
+      contractorOrg: src.contractorOrg || store.DEFAULT_CONTRACTOR,
       inspector: src.inspector || '',
+      status: 'submitted',
       entries: JSON.parse(JSON.stringify(src.entries || {})),
       submission: src.submission ? JSON.parse(JSON.stringify(src.submission)) : null,
+      review: null,
+      driveFile: null,
       report: src.report ? JSON.parse(JSON.stringify(src.report)) : { pageDates: {} },
       submitCount: src.submitCount || 1,
-      adminStatus: 'pending',
-      receivedAt: nowIso,
-      comments: {},
-      reviewNote: '',
-      approval: null,
-      driveFile: null,
-      history: [{ at: nowIso, action: '收到承辦商提交', by: submitter, note: src.submission?.note || '' }]
+      history: [{ at: nowIso, action: '收到承辦商提交', by: submitter, note: src.submission?.note || '' }],
+      createdAt: src.createdAt || nowIso,
+      updatedAt: nowIso
     };
     data.projects.unshift(proj);
-    save(data);
-    return { project: proj, wasApproved: false, isUpdate: false };
+    store.save(data);
+    return { project: proj, isUpdate: false };
   }
 
   function approve(id, reviewerId, note) {
-    const data = load();
-    const p = getProject(data, id);
-    const rv = data.reviewers.find(r => r.id === reviewerId);
+    const store = S();
+    const data = store.load();
+    const adminData = load();
+    const p = store.getProject(data, id);
+    const rv = adminData.reviewers.find(r => r.id === reviewerId);
     if (!p || !rv) throw new Error('找不到專案或簽署人');
     const nowIso = new Date().toISOString();
-    p.adminStatus = 'approved';
-    p.reviewNote = note || '';
-    p.approval = {
+    p.status = 'approved';
+    p.review = {
+      status: 'approved',
       at: nowIso,
       reviewerId: rv.id,
-      reviewerName: rv.name,
-      reviewerOrg: rv.org || data.settings.defaultOrg || '香港理工大學職員'
+      reviewer: rv.name,
+      reviewerOrg: rv.org || adminData.settings.defaultOrg || store.DEFAULT_RECV_ORG,
+      note: note || '',
+      driveUrl: p.driveFile?.url || '',
+      driveFileName: p.driveFile?.name || '',
+      comments: {}
     };
+    p.updatedAt = nowIso;
     if (!Array.isArray(p.history)) p.history = [];
     p.history.push({ at: nowIso, action: '批核並簽署', by: rv.name, note: note || '' });
-    save(data);
+    store.save(data);
     return p;
   }
 
-  function returnProject(id, note) {
-    const data = load();
-    const p = getProject(data, id);
+  function returnProject(id, note, comments) {
+    const store = S();
+    const data = store.load();
+    const p = store.getProject(data, id);
     if (!p) throw new Error('找不到專案');
     const nowIso = new Date().toISOString();
-    p.adminStatus = 'returned';
-    p.reviewNote = note || '';
-    p.approval = null;
+    p.status = 'returned';
+    p.review = {
+      status: 'returned',
+      at: nowIso,
+      reviewer: '管理員',
+      reviewerOrg: load().settings.defaultOrg || store.DEFAULT_RECV_ORG,
+      note: note || '',
+      comments: comments && typeof comments === 'object' ? comments : (p.review?.comments || {})
+    };
+    p.updatedAt = nowIso;
     if (!Array.isArray(p.history)) p.history = [];
     p.history.push({ at: nowIso, action: '退回修改', by: '管理員', note: note || '' });
-    save(data);
+    store.save(data);
     return p;
   }
 
   function revokeApproval(id) {
-    const data = load();
-    const p = getProject(data, id);
+    const store = S();
+    const data = store.load();
+    const p = store.getProject(data, id);
     if (!p) throw new Error('找不到專案');
     const nowIso = new Date().toISOString();
-    p.adminStatus = 'pending';
-    p.approval = null;
+    p.status = 'submitted';
+    p.review = null;
+    p.updatedAt = nowIso;
     if (!Array.isArray(p.history)) p.history = [];
     p.history.push({ at: nowIso, action: '撤銷批核', by: '管理員', note: '' });
-    save(data);
+    store.save(data);
     return p;
   }
 
   function setDriveFile(id, driveFile) {
-    const data = load();
-    const p = getProject(data, id);
+    const store = S();
+    const data = store.load();
+    const p = store.getProject(data, id);
     if (!p) throw new Error('找不到專案');
     const nowIso = new Date().toISOString();
     p.driveFile = {
@@ -162,26 +183,37 @@ window.AdminStore = (() => {
       name: String(driveFile?.name || ''),
       uploadedAt: String(driveFile?.uploadedAt || nowIso)
     };
+    if (p.review && typeof p.review === 'object') {
+      p.review.driveUrl = p.driveFile.url;
+      p.review.driveFileName = p.driveFile.name;
+    }
+    p.updatedAt = nowIso;
     if (!Array.isArray(p.history)) p.history = [];
     p.history.push({
       at: nowIso,
       action: '已備份 PDF 至 Google Drive',
-      by: p.approval?.reviewerName || '管理員',
+      by: p.review?.reviewer || '管理員',
       note: p.driveFile.name || p.driveFile.url
     });
-    save(data);
+    store.save(data);
     return p;
   }
 
   function clearDriveFile(id) {
-    const data = load();
-    const p = getProject(data, id);
+    const store = S();
+    const data = store.load();
+    const p = store.getProject(data, id);
     if (!p) return null;
     const nowIso = new Date().toISOString();
     p.driveFile = null;
+    if (p.review && typeof p.review === 'object') {
+      p.review.driveUrl = '';
+      p.review.driveFileName = '';
+    }
+    p.updatedAt = nowIso;
     if (!Array.isArray(p.history)) p.history = [];
     p.history.push({ at: nowIso, action: '已清除 Google Drive 連結記錄', by: '管理員', note: '' });
-    save(data);
+    store.save(data);
     return p;
   }
 
@@ -215,13 +247,17 @@ window.AdminStore = (() => {
     save(data);
   }
 
-  function getReviewer(data, id) {
+  function getReviewer(dataOrId, maybeId) {
+    const data = maybeId !== undefined ? dataOrId : load();
+    const id = maybeId !== undefined ? maybeId : dataOrId;
+    if (!id) return null;
     return (data.reviewers || []).find(r => r.id === id) || null;
   }
 
   return {
     load, save, isUnlocked, unlock, lock,
-    getProject, importSubmission, approve, returnProject, revokeApproval,
+    listProjects, getProject, importSubmission,
+    approve, returnProject, revokeApproval,
     setDriveFile, clearDriveFile,
     addReviewer, updateReviewer, deleteReviewer, getReviewer
   };

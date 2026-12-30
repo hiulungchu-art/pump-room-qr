@@ -108,12 +108,185 @@ window.Store = (() => {
       entries: {},
       submission: null,
       review: null,
+      driveFile: null,
       report: { pageDates: {} },
       submitCount: 0,
       history: [{ at: nowIso, action: '建立專案', by: inspector, note: '' }],
       createdAt: nowIso,
       updatedAt: nowIso
     };
+  }
+
+  const LEGACY_ADMIN_KEY = 'pumpqr_admin_v2';
+  const LEGACY_ADMIN_MIGRATED_KEY = 'pumpqr_admin_migrated_v3';
+
+  function mapLegacyAdminProject(ap) {
+    const status = ap.adminStatus === 'approved'
+      ? 'approved'
+      : (ap.adminStatus === 'returned' ? 'returned' : 'submitted');
+    const review = (status === 'approved' && ap.approval)
+      ? {
+          status: 'approved',
+          at: ap.approval.at || ap.receivedAt || new Date().toISOString(),
+          reviewerId: ap.approval.reviewerId || '',
+          reviewer: ap.approval.reviewerName || DEFAULT_RECV_NAME,
+          reviewerOrg: ap.approval.reviewerOrg || DEFAULT_RECV_ORG,
+          note: ap.reviewNote || '',
+          driveUrl: ap.driveFile?.url || '',
+          driveFileName: ap.driveFile?.name || '',
+          comments: {}
+        }
+      : (status === 'returned'
+          ? {
+              status: 'returned',
+              at: ap.receivedAt || new Date().toISOString(),
+              reviewer: '管理員',
+              reviewerOrg: DEFAULT_RECV_ORG,
+              note: ap.reviewNote || '',
+              comments: ap.comments && typeof ap.comments === 'object' ? ap.comments : {}
+            }
+          : null);
+    return {
+      id: ap.id,
+      name: ap.name || '未命名專案',
+      createdDate: ap.createdDate || todayISO(),
+      year: ap.year || String((ap.createdDate || todayISO()).slice(0, 4)),
+      contractorOrg: ap.contractorOrg || DEFAULT_CONTRACTOR,
+      inspector: ap.inspector || '',
+      status,
+      entries: ap.entries && typeof ap.entries === 'object' ? ap.entries : {},
+      submission: ap.submission || null,
+      review,
+      driveFile: ap.driveFile || null,
+      report: ap.report && typeof ap.report === 'object' ? ap.report : { pageDates: {} },
+      submitCount: ap.submitCount || 1,
+      history: Array.isArray(ap.history) ? ap.history : [],
+      createdAt: ap.createdAt || ap.receivedAt || new Date().toISOString(),
+      updatedAt: ap.updatedAt || ap.receivedAt || new Date().toISOString()
+    };
+  }
+
+  function migrateLegacyAdminProjects(data) {
+    try {
+      if (localStorage.getItem(LEGACY_ADMIN_MIGRATED_KEY) === '1') return false;
+      const raw = localStorage.getItem(LEGACY_ADMIN_KEY);
+      if (!raw) {
+        localStorage.setItem(LEGACY_ADMIN_MIGRATED_KEY, '1');
+        return false;
+      }
+      const parsed = JSON.parse(raw);
+      const list = parsed && Array.isArray(parsed.projects) ? parsed.projects : [];
+      let changed = false;
+      list.forEach(ap => {
+        if (!ap || !ap.id) return;
+        const exist = getProject(data, ap.id);
+        if (!exist) {
+          data.projects.push(mapLegacyAdminProject(ap));
+          changed = true;
+        } else if (!exist.driveFile && ap.driveFile) {
+          exist.driveFile = ap.driveFile;
+          if (exist.review) {
+            exist.review.driveUrl = ap.driveFile.url || exist.review.driveUrl || '';
+            exist.review.driveFileName = ap.driveFile.name || exist.review.driveFileName || '';
+          }
+          changed = true;
+        }
+      });
+      if (changed) {
+        data.projects.sort((a, b) =>
+          String(b.createdDate || b.createdAt || '').localeCompare(String(a.createdDate || a.createdAt || ''))
+          || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+        );
+        save(data);
+      }
+      localStorage.setItem(LEGACY_ADMIN_MIGRATED_KEY, '1');
+      return changed;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function mergeProjectRecord(local, remote) {
+    if (!local) return JSON.parse(JSON.stringify(remote));
+    if (!remote) return JSON.parse(JSON.stringify(local));
+    const tLoc = String(local.updatedAt || '');
+    const tRem = String(remote.updatedAt || '');
+    const remoteNewer = tRem >= tLoc;
+    const base = remoteNewer ? JSON.parse(JSON.stringify(remote)) : JSON.parse(JSON.stringify(local));
+    const other = remoteNewer ? local : remote;
+
+    const entries = {};
+    const locEntries = local.entries || {};
+    const remEntries = remote.entries || {};
+    Object.keys(locEntries).forEach(k => { entries[k] = locEntries[k]; });
+    Object.keys(remEntries).forEach(k => {
+      const cur = entries[k];
+      const nxt = remEntries[k];
+      if (!cur || String(nxt.submittedAt || '') >= String(cur.submittedAt || '')) {
+        entries[k] = nxt;
+      }
+    });
+    base.entries = entries;
+
+    if (!base.driveFile && other.driveFile && base.status === 'approved') {
+      base.driveFile = other.driveFile;
+      if (base.review && !base.review.driveUrl && other.driveFile.url) {
+        base.review.driveUrl = other.driveFile.url;
+        base.review.driveFileName = other.driveFile.name || '';
+      }
+    }
+
+    const seen = {};
+    const mergedHist = [];
+    [...(local.history || []), ...(remote.history || [])].forEach(h => {
+      if (!h) return;
+      const sig = String(h.at || '') + '|' + String(h.action || '');
+      if (!seen[sig]) {
+        seen[sig] = true;
+        mergedHist.push(h);
+      }
+    });
+    mergedHist.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+    base.history = mergedHist.slice(-100);
+    return base;
+  }
+
+  function mergeRemoteProjects(data, remoteList) {
+    if (!data || !Array.isArray(data.projects) || !Array.isArray(remoteList)) {
+      return { changed: false, added: 0, updated: 0 };
+    }
+    let changed = false;
+    let added = 0;
+    let updated = 0;
+    remoteList.forEach(rem => {
+      if (!rem || !rem.id) return;
+      const idx = data.projects.findIndex(p => String(p.id) === String(rem.id));
+      if (idx < 0) {
+        data.projects.push(JSON.parse(JSON.stringify(rem)));
+        changed = true;
+        added++;
+      } else {
+        const beforeJson = JSON.stringify(data.projects[idx]);
+        const merged = mergeProjectRecord(data.projects[idx], rem);
+        if (JSON.stringify(merged) !== beforeJson) {
+          data.projects[idx] = merged;
+          changed = true;
+          updated++;
+        }
+      }
+    });
+    if (changed) {
+      data.projects.sort((a, b) =>
+        String(b.createdDate || b.createdAt || '').localeCompare(String(a.createdDate || a.createdAt || ''))
+        || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      );
+      if (!data.activeProjectId && data.projects.length) {
+        const editable = data.projects.find(p => p.status === 'draft' || p.status === 'returned');
+        data.activeProjectId = (editable || data.projects[0]).id;
+      }
+      save(data);
+    }
+    return { changed, added, updated };
   }
 
   function migrateFromV1() {
@@ -168,16 +341,17 @@ window.Store = (() => {
   }
 
   function load() {
+    let data = null;
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) {
         const d = JSON.parse(raw);
-        if (d && Array.isArray(d.projects)) return d;
+        if (d && Array.isArray(d.projects)) data = d;
       }
     } catch (e) { /* ignore */ }
-    const migrated = migrateFromV1();
-    if (migrated) return migrated;
-    return { activeProjectId: null, projects: [] };
+    if (!data) data = migrateFromV1() || { activeProjectId: null, projects: [] };
+    migrateLegacyAdminProjects(data);
+    return data;
   }
 
   function save(data) {
@@ -436,7 +610,7 @@ window.Store = (() => {
     DEFAULT_CONTRACTOR, DEFAULT_INSPECTOR, DEFAULT_RECV_ORG, DEFAULT_RECV_NAME, DEFAULT_REPORT,
     load, save, newProject, getProject, resolveProject, setActive,
     projectStats, derivePageDates, createSampleProject, exportForSubmit,
-    applyAdminMessage, mergeBackup,
+    applyAdminMessage, mergeBackup, mergeProjectRecord, mergeRemoteProjects,
     getInspector, setInspector, isIssue, statusLabel, statusClass,
     todayISO, nowHHMM, monthTitle, fmtDateShort, fmtDateTime,
     escapeHtml, download, toast

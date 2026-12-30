@@ -281,9 +281,9 @@ window.DriveSync = (() => {
         year: project.year || '',
         contractorOrg: project.contractorOrg || '',
         inspector: project.submission?.name || project.inspector || '',
-        reviewerName: project.approval?.reviewerName || '',
-        reviewerOrg: project.approval?.reviewerOrg || '',
-        approvedAt: project.approval?.at || new Date().toISOString(),
+        reviewerName: project.review?.reviewer || project.approval?.reviewerName || '',
+        reviewerOrg: project.review?.reviewerOrg || project.approval?.reviewerOrg || '',
+        approvedAt: project.review?.at || project.approval?.at || new Date().toISOString(),
         done: st.done,
         total: st.total,
         issues: st.issues
@@ -314,8 +314,8 @@ window.DriveSync = (() => {
       fileName,
       uploadedAt: new Date().toISOString(),
       createdDate: project.createdDate || '',
-      reviewerName: project.approval?.reviewerName || '',
-      approvedAt: project.approval?.at || new Date().toISOString(),
+      reviewerName: project.review?.reviewer || project.approval?.reviewerName || '',
+      approvedAt: project.review?.at || project.approval?.at || new Date().toISOString(),
       done: st.done,
       total: st.total,
       issues: st.issues
@@ -366,6 +366,122 @@ window.DriveSync = (() => {
     return (cached.items || []).find(x => String(x.projectId || '') === String(projectId)) || null;
   }
 
+  async function pullProjects() {
+    const cfg = getConfig();
+    if (!cfg.url) {
+      return { ok: false, mode: 'none', changed: false, projects: window.Store.load().projects, archive: getCachedArchive().items, folderUrl: cfg.folderUrl || '' };
+    }
+    try {
+      const res = await fetch(appendQuery(cfg.url, 'op=db'), {
+        method: 'GET',
+        redirect: 'follow',
+        cache: 'no-store'
+      });
+      const json = await parseJsonSafe(res);
+      if (!json || !json.ok) {
+        return {
+          ok: false,
+          mode: 'error',
+          changed: false,
+          error: json?.error || '無法同步雲端專案資料',
+          projects: window.Store.load().projects,
+          archive: getCachedArchive().items,
+          folderUrl: cfg.folderUrl || getCachedArchive().folderUrl
+        };
+      }
+      if (json.service === 'TS8 sync' || !Array.isArray(json.projects)) {
+        // 舊版 Code.gs v1 或 TS8 端點：退回讀取 archive
+        const arch = await fetchArchive();
+        return {
+          ok: false,
+          mode: json.service === 'TS8 sync' ? 'ts8-legacy' : 'v1-archive-only',
+          changed: false,
+          error: '目前的 Apps Script 為舊版，尚未支援跨裝置即時同步（?op=db）；請更新貼上最新 Code.gs 並重新部署。',
+          projects: window.Store.load().projects,
+          archive: arch.items || [],
+          folderUrl: arch.folderUrl || cfg.folderUrl || ''
+        };
+      }
+
+      const data = window.Store.load();
+      const mergeRes = window.Store.mergeRemoteProjects(data, json.projects);
+      const cached = writeArchiveCache({
+        items: Array.isArray(json.archive) ? json.archive : getCachedArchive().items,
+        folderUrl: json.folderUrl || cfg.folderUrl || '',
+        folderId: json.folderId || '',
+        updatedAt: json.updatedAt || '',
+        fetchedAt: new Date().toISOString(),
+        mode: 'pump-room'
+      });
+      return {
+        ok: true,
+        mode: 'pump-room',
+        changed: mergeRes.changed,
+        projects: window.Store.load().projects,
+        archive: cached.items,
+        folderUrl: cached.folderUrl,
+        updatedAt: cached.updatedAt
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'error',
+        changed: false,
+        error: friendlyFetchError(err, '暫時無法連線雲端同步，目前顯示本機資料。'),
+        projects: window.Store.load().projects,
+        archive: getCachedArchive().items,
+        folderUrl: cfg.folderUrl || getCachedArchive().folderUrl
+      };
+    }
+  }
+
+  async function pushProject(project) {
+    const cfg = getConfig();
+    if (!cfg.url || !project || !project.id) {
+      return { ok: false, skipped: true };
+    }
+    try {
+      const res = await fetch(cfg.url, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          secret: cfg.secret,
+          op: 'saveProject',
+          project
+        })
+      });
+      const json = await parseJsonSafe(res);
+      if (!json || !json.ok) {
+        return { ok: false, error: json?.error || '雲端儲存失敗' };
+      }
+      return { ok: true, project: json.project, updatedAt: json.updatedAt };
+    } catch (err) {
+      return { ok: false, error: friendlyFetchError(err, '雲端同步失敗（本機已儲存）') };
+    }
+  }
+
+  async function deleteRemoteProject(projectId) {
+    const cfg = getConfig();
+    if (!cfg.url || !projectId) return { ok: false, skipped: true };
+    try {
+      const res = await fetch(cfg.url, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          secret: cfg.secret,
+          op: 'deleteProject',
+          projectId: String(projectId)
+        })
+      });
+      const json = await parseJsonSafe(res);
+      return { ok: Boolean(json && json.ok), error: json?.error || '' };
+    } catch (err) {
+      return { ok: false, error: friendlyFetchError(err, '雲端刪除失敗') };
+    }
+  }
+
   return {
     getConfig,
     saveLocalConfig,
@@ -375,6 +491,9 @@ window.DriveSync = (() => {
     checkInfo,
     getCachedArchive,
     fetchArchive,
+    pullProjects,
+    pushProject,
+    deleteRemoteProject,
     uploadApprovedPdf,
     removeFromArchive,
     findByProjectId
