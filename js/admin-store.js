@@ -116,6 +116,7 @@ window.AdminStore = (() => {
       exist.submitCount = src.submitCount || (exist.submitCount || 0) + 1;
       exist.adminStatus = 'pending';
       exist.approval = null;
+      exist.driveFile = null;
       exist.comments = {};
       exist.reviewNote = '';
       exist.receivedAt = nowIso;
@@ -141,6 +142,7 @@ window.AdminStore = (() => {
       comments: {},
       reviewNote: '',
       approval: null,
+      driveFile: null,
       history: [{ at: nowIso, action: '收到承辦商提交', by: submitter, note: src.submission?.note || '' }]
     };
     data.projects.unshift(proj);
@@ -195,6 +197,40 @@ window.AdminStore = (() => {
     return p;
   }
 
+  function setDriveFile(id, driveFile) {
+    const data = load();
+    const p = getProject(data, id);
+    if (!p) throw new Error('找不到專案');
+    const nowIso = new Date().toISOString();
+    p.driveFile = {
+      id: String(driveFile?.id || ''),
+      url: String(driveFile?.url || ''),
+      name: String(driveFile?.name || ''),
+      uploadedAt: String(driveFile?.uploadedAt || nowIso)
+    };
+    if (!Array.isArray(p.history)) p.history = [];
+    p.history.push({
+      at: nowIso,
+      action: '已備份 PDF 至 Google Drive',
+      by: p.approval?.reviewerName || '管理員',
+      note: p.driveFile.name || p.driveFile.url
+    });
+    save(data);
+    return p;
+  }
+
+  function clearDriveFile(id) {
+    const data = load();
+    const p = getProject(data, id);
+    if (!p) return null;
+    const nowIso = new Date().toISOString();
+    p.driveFile = null;
+    if (!Array.isArray(p.history)) p.history = [];
+    p.history.push({ at: nowIso, action: '已清除 Google Drive 連結記錄', by: '管理員', note: '' });
+    save(data);
+    return p;
+  }
+
   function addReviewer({ name, org, sign }) {
     const data = load();
     const rv = {
@@ -232,6 +268,7 @@ window.AdminStore = (() => {
   return {
     load, save, setPin, checkPin, isUnlocked, unlock, lock,
     getProject, importSubmission, approve, returnProject, revokeApproval,
+    setDriveFile, clearDriveFile,
     addReviewer, updateReviewer, deleteReviewer, getReviewer
   };
 })();

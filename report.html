@@ -19,6 +19,8 @@
       <div class="row">
         <button type="button" class="btn btn-sm" id="btnToggleSettings">日期設定</button>
         <button type="button" class="btn btn-sm" id="btnDownloadHtml">下載獨立 HTML</button>
+        <button type="button" class="btn btn-sm" id="btnDownloadPdf">下載 PDF 檔</button>
+        <span id="reportDriveAction"></span>
         <button type="button" class="btn btn-sm btn-primary" id="btnPrintPdf">列印 / 儲存 PDF (A4 橫向)</button>
       </div>
     </div>
@@ -73,10 +75,14 @@
     <div class="sheets-stack" id="sheetsStack"></div>
   </div>
 
+  <script src="config.js"></script>
   <script src="js/rooms.js"></script>
   <script src="js/store.js"></script>
+  <script src="js/drive-sync.js"></script>
   <script src="js/signpad.js"></script>
   <script src="js/admin-store.js"></script>
+  <script src="js/report-render.js"></script>
+  <script src="js/pdf-export.js"></script>
   <script src="js/report.js"></script>
 </body>
 </html>

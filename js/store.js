@@ -348,6 +348,8 @@ window.Store = (() => {
         reviewer: payload.reviewer || DEFAULT_RECV_NAME,
         reviewerOrg: payload.reviewerOrg || DEFAULT_RECV_ORG,
         note: payload.note || '',
+        driveUrl: payload.driveUrl || '',
+        driveFileName: payload.driveFileName || '',
         comments: {}
       };
       p.history.push({ at, action: '管理員已批核', by: p.review.reviewer, note: p.review.note });

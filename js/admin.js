@@ -1,11 +1,13 @@
 /**
- * 管理員審批界面：PIN 鎖定、收件匣、逐房審批備註、退回修改、批核並自動簽署、簽署人與簽名管理
- * 重要：管理員簽名只存於管理員本機瀏覽器 localStorage，絕不放進任何回傳連結
+ * 管理員審批界面：PIN 鎖定、收件匣、逐房審批備註、退回修改、批核並自動簽署、自動產生 PDF 備份至 Google Drive、簽署人與設定管理
+ * 重要：管理員原始簽名只存於管理員本機瀏覽器 localStorage，絕不放進任何回傳連結或 GitHub repo
  */
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
   const AS = window.AdminStore;
+  const DS = window.DriveSync;
+  const PE = window.PdfExport;
   const Share = window.Share;
   const Sign = window.Sign;
   const esc = S.escapeHtml;
@@ -69,6 +71,53 @@
       AS.lock();
       location.href = 'admin.html';
     });
+  }
+
+  function getReviewerSign(project) {
+    const data = AS.load();
+    if (!project || !project.approval) return null;
+    const rv = AS.getReviewer(data, project.approval.reviewerId);
+    return rv ? rv.sign : null;
+  }
+
+  async function buildApprovedNoticeLink(p) {
+    // 絕對不包含管理員簽名！僅含姓名、時間及已批核 Drive PDF 連結
+    const payload = {
+      t: 'approved',
+      v: 2,
+      projectId: p.id,
+      projectName: p.name,
+      at: p.approval?.at || new Date().toISOString(),
+      reviewer: p.approval?.reviewerName || '管理員',
+      reviewerOrg: p.approval?.reviewerOrg || '香港理工大學職員',
+      driveUrl: p.driveFile?.url || '',
+      driveFileName: p.driveFile?.name || ''
+    };
+    return Share.buildLink('project.html', payload);
+  }
+
+  async function generateAndUploadPdf(p, onStatus) {
+    const reviewerSign = getReviewerSign(p);
+    const pdfRes = await PE.generatePdf(p, {
+      isAdminView: true,
+      adminReviewerSign: reviewerSign,
+      onProgress: (cur, total, msg) => {
+        if (onStatus) onStatus('busy', msg || `正在產生第 ${cur} / ${total} 頁 PDF...`);
+      }
+    });
+    if (onStatus) onStatus('busy', `正在上傳 ${pdfRes.filename} 至 Google Drive...`);
+    const up = await DS.uploadApprovedPdf({
+      project: p,
+      base64: pdfRes.base64,
+      filename: pdfRes.filename
+    });
+    const updated = AS.setDriveFile(p.id, {
+      id: up.id,
+      url: up.url,
+      name: up.name,
+      uploadedAt: new Date().toISOString()
+    });
+    return { updated, upload: up, pdf: pdfRes };
   }
 
   // ==================== PIN 鎖定與首次設定畫面 ====================
@@ -192,6 +241,7 @@
       const st = S.projectStats(p);
       const statusTxt = S.statusLabel(p.adminStatus);
       const statusCls = S.statusClass(p.adminStatus);
+      const hasDrive = Boolean(p.driveFile && p.driveFile.url);
       return `
         <a class="proj-card" href="admin.html?review=${encodeURIComponent(p.id)}">
           <div class="row-between">
@@ -207,6 +257,7 @@
             <span class="chip ${st.done === st.total ? 'chip-ok' : ''}">${st.done} / ${st.total} 間</span>
             ${st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '<span class="chip chip-ok">無異常</span>'}
             ${p.approval ? `<span class="chip chip-ok">已由 ${esc(p.approval.reviewerName)} 批核</span>` : ''}
+            ${hasDrive ? `<span class="chip chip-ok">Drive 已存檔</span>` : ''}
           </div>
         </a>`;
     }).join('') : `<div style="text-align:center;padding:28px 12px;color:var(--muted);">此分類目前沒有專案。</div>`;
@@ -216,13 +267,19 @@
         尚未設定管理員簽署人與簽名。<a href="admin.html?view=settings" style="font-weight:700;margin-left:4px;">立即前往設定 →</a>
       </div>` : '';
 
+    const noDriveBanner = !DS.isConfigured() ? `
+      <div class="banner banner-info">
+        提示：尚未啟用 Google Drive 自動存檔。批核後若要自動上傳已簽署 PDF 副本，請到 <a href="admin.html?view=settings" style="font-weight:700;">簽名與設定 →</a>
+      </div>` : '';
+
     app.innerHTML = `
       <div class="card card-head card-head-admin">
         <h1>管理員審批收件匣</h1>
-        <p class="sub">檢視承辦商提交的 45 間泵房巡查記錄，逐房備註、退回修改或批核並自動簽名輸出 PDF。</p>
+        <p class="sub">檢視承辦商提交的 45 間泵房巡查記錄，逐房備註、退回修改或批核並自動簽名備份 PDF 至 Google Drive。</p>
       </div>
 
       ${noReviewerBanner}
+      ${noDriveBanner}
 
       <div class="card">
         <h2>匯入承辦商提交</h2>
@@ -392,6 +449,36 @@
         </div>`;
     }).join('');
 
+    const hasDrive = Boolean(p.driveFile && p.driveFile.url);
+    const driveCardHTML = isApproved ? `
+      <div class="card">
+        <div class="row-between" style="margin-bottom:8px;">
+          <h2 style="margin:0;">Google Drive 已簽署 PDF 備份</h2>
+          <span class="chip ${hasDrive ? 'chip-ok' : 'chip-warn'}">${hasDrive ? 'Drive 已存檔' : '尚未備份'}</span>
+        </div>
+        <div id="reviewDriveStatus" class="drive-status ${hasDrive ? 'ok' : 'warn'}">
+          ${hasDrive
+            ? `已於 ${esc(S.fmtDateTime(p.driveFile.uploadedAt))} 存檔：<strong>${esc(p.driveFile.name || p.driveFile.url)}</strong>`
+            : (DS.isConfigured()
+              ? '尚未產生並上傳已簽署 PDF 副本至 Google Drive。'
+              : '尚未設定 Google Drive Web App 網址，可先下載 PDF 或手動貼上 Drive 連結，或前往「簽名與設定」啟用自動上傳。')}
+        </div>
+        <div class="row">
+          ${hasDrive ? `
+            <a class="btn btn-sm btn-drive" href="${esc(p.driveFile.url)}" target="_blank" rel="noopener">開啟 Google Drive PDF</a>
+            <button type="button" class="btn btn-sm" id="btnReviewDriveUpload">重新上傳更新副本</button>
+            <button type="button" class="btn btn-sm" id="btnReviewDlPdf">下載 PDF 檔</button>
+            <button type="button" class="btn btn-sm" id="btnReviewManualLink">更改連結</button>
+          ` : `
+            ${DS.isConfigured()
+              ? `<button type="button" class="btn btn-sm btn-drive" id="btnReviewDriveUpload">自動產生並上傳至 Google Drive</button>`
+              : `<a class="btn btn-sm btn-dark" href="admin.html?view=settings">前往設定 Drive</a>`}
+            <button type="button" class="btn btn-sm" id="btnReviewDlPdf">下載 PDF 檔</button>
+            <button type="button" class="btn btn-sm" id="btnReviewManualLink">手動貼上 Drive 連結</button>
+          `}
+        </div>
+      </div>` : '';
+
     const approvalBanner = isApproved && p.approval ? `
       <div class="banner banner-ok">
         <div class="row-between">
@@ -447,6 +534,7 @@
       </div>
 
       ${approvalBanner}
+      ${driveCardHTML}
       ${issueCardHTML}
       ${missingCardHTML}
       ${tablesHTML}
@@ -464,7 +552,7 @@
       </div>
     `;
 
-    // 即時儲存逐房管理員備註（用 oninput 屬性避免重複綁定 listener）
+    // 即時儲存逐房管理員備註
     app.querySelectorAll('[data-comment]').forEach(inp => {
       inp.addEventListener('input', () => {
         const d = AS.load();
@@ -486,13 +574,118 @@
     if (btnApprove) btnApprove.addEventListener('click', () => openApproveModal(p.id));
 
     const btnNotify = document.getElementById('btnNotifyContractor');
-    if (btnNotify) btnNotify.addEventListener('click', () => openApprovedResultModal(p));
+    if (btnNotify) btnNotify.addEventListener('click', () => openApprovedResultModal(p, { autoUpload: false }));
 
     const btnRevoke = document.getElementById('btnRevoke');
     if (btnRevoke) btnRevoke.addEventListener('click', () => {
       if (!confirm('確定要撤銷此專案的批核狀態嗎？')) return;
       AS.revokeApproval(p.id);
       S.toast('已撤銷批核');
+      renderReview(p.id);
+    });
+
+    const btnReviewUpload = document.getElementById('btnReviewDriveUpload');
+    if (btnReviewUpload) btnReviewUpload.addEventListener('click', async () => {
+      const box = document.getElementById('reviewDriveStatus');
+      btnReviewUpload.disabled = true;
+      try {
+        const res = await generateAndUploadPdf(p, (cls, msg) => {
+          if (box) {
+            box.className = `drive-status ${cls}`;
+            box.textContent = msg;
+          }
+        });
+        S.toast('已備份 PDF 至 Google Drive');
+        renderReview(res.updated.id);
+      } catch (err) {
+        if (box) {
+          box.className = 'drive-status err';
+          box.textContent = '上傳失敗：' + (err && err.message ? err.message : err);
+        }
+        btnReviewUpload.disabled = false;
+      }
+    });
+
+    const btnReviewDlPdf = document.getElementById('btnReviewDlPdf');
+    if (btnReviewDlPdf) btnReviewDlPdf.addEventListener('click', async () => {
+      const box = document.getElementById('reviewDriveStatus');
+      const orig = btnReviewDlPdf.textContent;
+      btnReviewDlPdf.disabled = true;
+      try {
+        const pdfRes = await PE.generatePdf(p, {
+          isAdminView: true,
+          adminReviewerSign: getReviewerSign(p),
+          onProgress: (cur, total, msg) => {
+            btnReviewDlPdf.textContent = msg || `產生 ${cur}/${total}...`;
+          }
+        });
+        PE.downloadPdf(pdfRes.blob, pdfRes.filename);
+        S.toast(`已下載 ${pdfRes.filename}`);
+      } catch (err) {
+        if (box) {
+          box.className = 'drive-status err';
+          box.textContent = '產生 PDF 失敗：' + (err && err.message ? err.message : err);
+        } else {
+          alert('產生 PDF 失敗：' + (err && err.message ? err.message : err));
+        }
+      } finally {
+        btnReviewDlPdf.disabled = false;
+        btnReviewDlPdf.textContent = orig;
+      }
+    });
+
+    const btnManualLink = document.getElementById('btnReviewManualLink');
+    if (btnManualLink) btnManualLink.addEventListener('click', () => openManualDriveLinkModal(p));
+  }
+
+  function openManualDriveLinkModal(p) {
+    modalRoot.innerHTML = `
+      <div class="modal-bg" id="mlBg">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h2>手動貼上 Google Drive 連結</h2>
+          <p class="sub" style="margin-bottom:10px;">貼上已上傳到 Google Drive 的 PDF 分享連結（例如 <code>https://drive.google.com/file/d/.../view</code>）。</p>
+          <div class="field">
+            <label class="label">Google Drive PDF 連結</label>
+            <input class="input input-box" id="mlUrl" value="${esc(p.driveFile?.url || '')}" placeholder="https://drive.google.com/file/d/.../view" />
+          </div>
+          <div class="field">
+            <label class="label">顯示檔名<span class="hint">選填</span></label>
+            <input class="input input-box" id="mlName" value="${esc(p.driveFile?.name || PE.makeFilename(p, true))}" />
+          </div>
+          <div id="mlErr" class="banner banner-bad hidden"></div>
+          <div class="modal-actions">
+            ${p.driveFile?.url ? `<button type="button" class="btn btn-danger" id="mlClear" style="margin-right:auto;">清除連結</button>` : ''}
+            <button type="button" class="btn" id="mlCancel">取消</button>
+            <button type="button" class="btn btn-dark" id="mlSave">儲存連結</button>
+          </div>
+        </div>
+      </div>`;
+
+    const close = () => { modalRoot.innerHTML = ''; };
+    document.getElementById('mlCancel').addEventListener('click', close);
+    document.getElementById('mlBg').addEventListener('click', e => { if (e.target.id === 'mlBg') close(); });
+
+    const btnClear = document.getElementById('mlClear');
+    if (btnClear) btnClear.addEventListener('click', () => {
+      AS.clearDriveFile(p.id);
+      close();
+      S.toast('已清除連結記錄');
+      renderReview(p.id);
+    });
+
+    document.getElementById('mlSave').addEventListener('click', () => {
+      const raw = document.getElementById('mlUrl').value.trim();
+      const norm = DS.validateDriveUrl(raw);
+      const errEl = document.getElementById('mlErr');
+      if (!norm) {
+        errEl.textContent = '請輸入有效的 Google Drive 檔案連結（需包含 drive.google.com/file/d/...）。';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      const name = document.getElementById('mlName').value.trim() || PE.makeFilename(p, true);
+      AS.setDriveFile(p.id, { id: '', url: norm, name, uploadedAt: new Date().toISOString() });
+      close();
+      S.toast('已更新 Google Drive 連結');
       renderReview(p.id);
     });
   }
@@ -519,6 +712,7 @@
       return;
     }
 
+    const driveConfigured = DS.isConfigured();
     const optionsHTML = data.reviewers.map((r, i) => {
       const url = Sign.toDataURL(r.sign);
       return `
@@ -538,7 +732,9 @@
       <div class="modal-bg" id="apBg">
         <div class="modal" role="dialog" aria-modal="true">
           <h2>批核並自動簽署</h2>
-          <p class="sub" style="margin-bottom:10px;">選擇簽署人後，系統會自動將該簽名套用至全部 3 頁 A4 PDF 報表（簽名僅留在本機）。</p>
+          <p class="sub" style="margin-bottom:10px;">
+            選擇簽署人後，系統會自動套用簽名至 3 頁 A4 PDF 報表${driveConfigured ? '，並<strong>自動上傳 PDF 副本至 Google Drive</strong>' : ''}（原始簽名僅留在本機）。
+          </p>
           ${optionsHTML}
           <div class="field" style="margin-top:12px;">
             <label class="label">批核備註<span class="hint">選填</span></label>
@@ -561,47 +757,123 @@
       const updated = AS.approve(projectId, chosen.value, note);
       S.toast('已批核並自動簽名');
       renderReview(projectId);
-      await openApprovedResultModal(updated);
+      await openApprovedResultModal(updated, { autoUpload: true });
     });
   }
 
-  async function openApprovedResultModal(p) {
-    // 絕對不包含管理員簽名！僅含姓名與時間
-    const payload = {
-      t: 'approved',
-      v: 2,
-      projectId: p.id,
-      projectName: p.name,
-      at: p.approval?.at || new Date().toISOString(),
-      reviewer: p.approval?.reviewerName || '管理員',
-      reviewerOrg: p.approval?.reviewerOrg || '香港理工大學職員'
-    };
-    const url = await Share.buildLink('project.html', payload);
+  async function openApprovedResultModal(p, opts = {}) {
+    let currentProj = AS.getProject(AS.load(), p.id) || p;
+    const driveConfigured = DS.isConfigured();
+    let url = await buildApprovedNoticeLink(currentProj);
 
     modalRoot.innerHTML = `
       <div class="modal-bg" id="arBg">
         <div class="modal" role="dialog" aria-modal="true">
           <h2>批核完成</h2>
-          <p class="sub" style="margin-bottom:12px;">
-            已自動簽署於 3 頁 PDF 報表。請在下方直接列印已簽署 PDF，或把通知連結傳回給承辦商（此連結<b>不含</b>管理員簽名圖片）。
+          <p class="sub" style="margin-bottom:10px;">
+            已自動簽署於 3 頁 PDF 報表。回傳給承辦商的通知連結<strong>不含</strong>原始簽名檔，只包含批核資訊與 Google Drive PDF 連結（如有）。
           </p>
+
+          <div id="arDriveBox" class="drive-status ${currentProj.driveFile?.url ? 'ok' : (driveConfigured ? 'busy' : 'warn')}">
+            ${currentProj.driveFile?.url
+              ? `已備份至 Google Drive：<strong>${esc(currentProj.driveFile.name || 'PDF 副本')}</strong>`
+              : (driveConfigured ? '準備產生 3 頁已簽署 PDF 並上傳至 Google Drive...' : '尚未設定 Google Drive 自動存檔網址。可先下載 PDF 或前往設定啟用自動上傳。')}
+          </div>
+
+          <div class="row" id="arDriveBtns" style="gap:8px;margin-bottom:12px;"></div>
+
           <div class="row" style="gap:8px;margin-bottom:12px;">
-            <a class="btn btn-primary" href="report.html?project=${encodeURIComponent(p.id)}&view=admin" style="flex:1;">列印已簽署 PDF</a>
-            <button type="button" class="btn" id="btnShareApproved" style="flex:1;">通知承辦商</button>
+            <a class="btn btn-primary" href="report.html?project=${encodeURIComponent(currentProj.id)}&view=admin" style="flex:1;">列印已簽署 PDF</a>
+            <button type="button" class="btn" id="arDlPdf" style="flex:1;">下載 PDF 檔</button>
           </div>
           <div class="field">
-            <label class="label">批核通知連結</label>
-            <textarea class="input input-box" readonly style="font-size:12px;word-break:break-all;min-height:70px;">${esc(url)}</textarea>
+            <label class="label">批核通知連結（給承辦商）</label>
+            <textarea class="input input-box" id="arUrlBox" readonly style="font-size:12px;word-break:break-all;min-height:70px;">${esc(url)}</textarea>
           </div>
           <div class="modal-actions">
+            <button type="button" class="btn" id="arShare">通知承辦商</button>
             <button type="button" class="btn" id="arCopy">複製連結</button>
             <button type="button" class="btn btn-dark" id="arClose">完成</button>
           </div>
         </div>
       </div>`;
 
-    document.getElementById('btnShareApproved').addEventListener('click', async () => {
-      const res = await Share.shareOrCopy(url, `${p.name} — 已批核`);
+    const driveBox = document.getElementById('arDriveBox');
+    const driveBtns = document.getElementById('arDriveBtns');
+    const urlBox = document.getElementById('arUrlBox');
+
+    function syncDriveButtons(state) {
+      if (!driveBtns) return;
+      if (state === 'ok' && currentProj.driveFile?.url) {
+        driveBtns.innerHTML = `<a class="btn btn-sm btn-drive" href="${esc(currentProj.driveFile.url)}" target="_blank" rel="noopener">開啟 Google Drive PDF</a>`;
+      } else if (state === 'err') {
+        driveBtns.innerHTML = `
+          <button type="button" class="btn btn-sm btn-drive" id="arRetryUpload">重試上傳</button>
+          <a class="btn btn-sm" href="admin.html?view=settings">檢查設定</a>`;
+        document.getElementById('arRetryUpload').addEventListener('click', runUpload);
+      } else if (state === 'unconfigured') {
+        driveBtns.innerHTML = `<a class="btn btn-sm btn-dark" href="admin.html?view=settings">前往設定 Google Drive</a>`;
+      } else {
+        driveBtns.innerHTML = '';
+      }
+    }
+
+    async function runUpload() {
+      syncDriveButtons('busy');
+      if (driveBox) {
+        driveBox.className = 'drive-status busy';
+        driveBox.textContent = '正在產生 3 頁已簽署 PDF...';
+      }
+      try {
+        const res = await generateAndUploadPdf(currentProj, (cls, msg) => {
+          if (driveBox) {
+            driveBox.className = `drive-status ${cls}`;
+            driveBox.textContent = msg;
+          }
+        });
+        currentProj = res.updated;
+        url = await buildApprovedNoticeLink(currentProj);
+        if (urlBox) urlBox.value = url;
+        if (driveBox) {
+          driveBox.className = 'drive-status ok';
+          driveBox.innerHTML = `已自動備份至 Google Drive：<strong>${esc(res.upload.name)}</strong>`;
+        }
+        syncDriveButtons('ok');
+        renderReview(currentProj.id);
+        S.toast('已自動上傳 PDF 至 Google Drive');
+      } catch (err) {
+        if (driveBox) {
+          driveBox.className = 'drive-status err';
+          driveBox.textContent = '自動上傳失敗：' + (err && err.message ? err.message : err);
+        }
+        syncDriveButtons('err');
+      }
+    }
+
+    document.getElementById('arDlPdf').addEventListener('click', async () => {
+      const btn = document.getElementById('arDlPdf');
+      const orig = btn.textContent;
+      btn.disabled = true;
+      try {
+        const pdfRes = await PE.generatePdf(currentProj, {
+          isAdminView: true,
+          adminReviewerSign: getReviewerSign(currentProj),
+          onProgress: (cur, total, msg) => {
+            btn.textContent = msg || `產生 ${cur}/${total}...`;
+          }
+        });
+        PE.downloadPdf(pdfRes.blob, pdfRes.filename);
+        S.toast(`已下載 ${pdfRes.filename}`);
+      } catch (err) {
+        alert('產生 PDF 失敗：' + (err && err.message ? err.message : err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+
+    document.getElementById('arShare').addEventListener('click', async () => {
+      const res = await Share.shareOrCopy(url, `${currentProj.name} — 已批核`);
       if (res === 'copied') S.toast('已複製通知連結');
     });
     document.getElementById('arCopy').addEventListener('click', async () => {
@@ -610,6 +882,16 @@
     const close = () => { modalRoot.innerHTML = ''; };
     document.getElementById('arClose').addEventListener('click', close);
     document.getElementById('arBg').addEventListener('click', e => { if (e.target.id === 'arBg') close(); });
+
+    if (currentProj.driveFile?.url && !opts.autoUpload) {
+      syncDriveButtons('ok');
+    } else if (opts.autoUpload && driveConfigured) {
+      await runUpload();
+    } else if (!driveConfigured) {
+      syncDriveButtons('unconfigured');
+    } else {
+      syncDriveButtons('err');
+    }
   }
 
   function openReturnModal(projectId) {
@@ -689,6 +971,13 @@
   // ==================== 簽名與設定頁 ====================
   function renderSettings() {
     const data = AS.load();
+    const driveCfg = DS.getConfig();
+    const cachedArch = DS.getCachedArchive();
+    const folderUrl = cachedArch.folderUrl || driveCfg.folderUrl || '';
+    const srcLabel = driveCfg.source === 'local'
+      ? '本機瀏覽器覆寫'
+      : (driveCfg.source === 'config' ? 'config.js 預設' : '未設定');
+
     const listHTML = data.reviewers.length ? data.reviewers.map(r => {
       const url = Sign.toDataURL(r.sign);
       return `
@@ -710,7 +999,46 @@
     app.innerHTML = `
       <div class="card card-head card-head-admin">
         <h1>管理員簽名與系統設定</h1>
-        <p class="sub">所有簽署人簽名只儲存在這部電腦的瀏覽器內，不會上傳至 GitHub，也不會放進傳給承辦商的任何連結。</p>
+        <p class="sub">所有簽署人原始簽名只儲存在這部電腦的瀏覽器內；批核後只有「已批核簽署的 PDF 副本」會備份至你的 Google Drive。</p>
+      </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom:10px;">
+          <h2 style="margin:0;">Google Drive 自動存檔設定</h2>
+          <div class="row">
+            <span class="chip ${driveCfg.url ? 'chip-ok' : 'chip-warn'}">${driveCfg.url ? '已設定網址' : '尚未設定'}</span>
+            <span class="chip">${esc(srcLabel)}</span>
+          </div>
+        </div>
+        <p class="sub" style="margin-bottom:12px;">
+          採用與 TS8 Manager 相同的 Google Apps Script Web App 模式，批核後免登入自動上傳 PDF 並更新共用存檔清單。
+        </p>
+
+        <div class="field">
+          <label class="label" for="driveUrlInput">Apps Script Web App URL</label>
+          <input class="input input-box" id="driveUrlInput" value="${esc(driveCfg.url)}" placeholder="https://script.google.com/macros/s/.../exec" />
+        </div>
+        <div class="field">
+          <label class="label" for="driveSecretInput">上傳密鑰 (Secret)</label>
+          <input class="input input-box" id="driveSecretInput" value="${esc(driveCfg.secret)}" placeholder="pump-room-upload-2026" />
+        </div>
+
+        <div id="driveTestResult" class="drive-status hidden"></div>
+
+        <div class="row" style="margin-bottom:10px;">
+          <button type="button" class="btn btn-dark btn-sm" id="btnDriveSaveTest">儲存並測試連線</button>
+          ${folderUrl ? `<a class="btn btn-sm btn-drive" id="btnOpenDriveFolder" href="${esc(folderUrl)}" target="_blank" rel="noopener">開啟 Google Drive 資料夾</a>` : ''}
+          <button type="button" class="btn btn-sm" id="btnDriveReset">重設為 config.js 預設</button>
+        </div>
+
+        <details class="drive-guide">
+          <summary>查看一次性的 Google Apps Script（Code.gs）部署教學（3 步驟）</summary>
+          <ol>
+            <li>前往 <a href="https://script.google.com/" target="_blank" rel="noopener">script.google.com</a> 建立新專案，將專案根目錄的 <code>Code.gs</code> 完整貼上並儲存。</li>
+            <li>按右上角「<strong>部署 → 新增部署</strong>」，類型選「<strong>網頁應用程式</strong>」；執行身分選「<strong>我</strong>」，誰可以存取選「<strong>所有人（Anyone）</strong>」。</li>
+            <li>複製部署完成的 <code>.../exec</code> 網址，貼到上方欄位按「儲存並測試連線」；如需讓全部裝置共用同一組設定，可同步填入 repo 的 <code>config.js</code>。</li>
+          </ol>
+        </details>
       </div>
 
       <div class="card">
@@ -747,6 +1075,48 @@
         </div>
       </div>
     `;
+
+    // Google Drive 設定事件
+    document.getElementById('btnDriveSaveTest').addEventListener('click', async () => {
+      const urlVal = document.getElementById('driveUrlInput').value.trim();
+      const secretVal = document.getElementById('driveSecretInput').value.trim() || 'pump-room-upload-2026';
+      const resBox = document.getElementById('driveTestResult');
+      resBox.className = 'drive-status busy';
+      resBox.classList.remove('hidden');
+      resBox.textContent = '正在測試連線...';
+
+      if (!urlVal) {
+        resBox.className = 'drive-status err';
+        resBox.textContent = '請先貼上 Apps Script Web App URL（.../exec）。';
+        return;
+      }
+
+      DS.saveLocalConfig({ url: urlVal, secret: secretVal, folderUrl: '' });
+      const info = await DS.checkInfo();
+      if (!info.ok) {
+        resBox.className = 'drive-status err';
+        resBox.textContent = '連線失敗：' + (info.error || '未知錯誤');
+        return;
+      }
+      if (info.mode === 'pump-room') {
+        DS.saveLocalConfig({ url: urlVal, secret: secretVal, folderUrl: info.folderUrl || '' });
+        resBox.className = 'drive-status ok';
+        resBox.innerHTML = `連線成功！已連接「pump-room-drive」端點（目前存檔 ${info.archiveCount || 0} 份）。${info.folderUrl ? ` <a href="${esc(info.folderUrl)}" target="_blank" rel="noopener" style="font-weight:700;">開啟資料夾 →</a>` : ''}`;
+        S.toast('Google Drive 連線成功');
+      } else if (info.mode === 'ts8-legacy') {
+        resBox.className = 'drive-status warn';
+        resBox.textContent = '已連上舊版 TS8 端點（可上傳單一 PDF，但不支援共用存檔清單 ?op=archive）；建議部署本專案的 Code.gs 以啟用完整自動存檔清單。';
+      } else {
+        resBox.className = 'drive-status warn';
+        resBox.textContent = '已收到伺服器回應，但未識別為 pump-room-drive 端點，請確認部署的是本專案的 Code.gs。';
+      }
+    });
+
+    document.getElementById('btnDriveReset').addEventListener('click', () => {
+      DS.clearLocalConfig();
+      S.toast('已重設為 config.js 預設設定');
+      renderSettings();
+    });
 
     document.getElementById('btnAddReviewer').addEventListener('click', () => openReviewerModal(null));
     app.querySelectorAll('[data-edit-rv]').forEach(btn => {

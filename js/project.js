@@ -1,9 +1,10 @@
 /**
- * 專案詳情頁（承辦商端）：45 間進度、接收管理員退回/批核連結、提交審批與簽名產生連結
+ * 專案詳情頁（承辦商端）：45 間進度、接收管理員退回/批核連結、顯示 Google Drive 已批核 PDF、提交審批與簽名產生連結
  */
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
+  const DS = window.DriveSync;
   const Share = window.Share;
   const Sign = window.Sign;
   const esc = S.escapeHtml;
@@ -14,11 +15,19 @@
   let data = S.load();
   let project = null;
   let adminMessageError = '';
+  let archiveDriveUrl = '';
 
   function fmtDateShortMD(iso) {
     if (!iso) return '';
     const m = String(iso).match(/^\d{4}-(\d{2})-(\d{2})/);
     return m ? `${Number(m[1])}/${Number(m[2])}` : String(iso);
+  }
+
+  function currentDriveUrl() {
+    if (project?.review?.driveUrl) return project.review.driveUrl;
+    if (archiveDriveUrl) return archiveDriveUrl;
+    const matched = DS && project ? DS.findByProjectId(project.id) : null;
+    return matched ? matched.url : '';
   }
 
   async function init() {
@@ -56,6 +65,18 @@
 
     document.title = `${project.name} · 消防泵房巡查`;
     render();
+
+    // 若已批核或尚未有本地 Drive 連結，背景查詢共用存檔清單
+    if (DS && DS.isConfigured() && !currentDriveUrl()) {
+      const res = await DS.fetchArchive();
+      if (res.ok && project) {
+        const found = (res.items || []).find(it => String(it.projectId || '') === String(project.id));
+        if (found && found.url) {
+          archiveDriveUrl = found.url;
+          render();
+        }
+      }
+    }
   }
 
   function statusBannerHTML() {
@@ -86,10 +107,16 @@
         </div>`;
     }
     if (p.status === 'approved' && rev) {
+      const driveUrl = currentDriveUrl();
       return `
         <div class="banner banner-ok">
-          <strong>已由 ${esc(rev.reviewer || '管理員')} 於 ${esc(S.fmtDateTime(rev.at))} 批核</strong>
-          <div style="font-size:13px;">已簽署的 PDF 報表由管理員電腦列印及存檔。</div>
+          <div class="row-between" style="gap:10px;">
+            <div>
+              <strong>已由 ${esc(rev.reviewer || '管理員')} 於 ${esc(S.fmtDateTime(rev.at))} 批核</strong>
+              <div style="font-size:13px;">${driveUrl ? '已批核並簽署的 PDF 副本已存檔至 Google Drive。' : '已簽署的 PDF 報表由管理員端輸出及存檔。'}</div>
+            </div>
+            ${driveUrl ? `<a class="btn btn-sm btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener">開啟已批核 PDF（Google Drive）</a>` : ''}
+          </div>
         </div>`;
     }
     return '';

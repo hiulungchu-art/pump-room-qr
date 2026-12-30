@@ -394,6 +394,7 @@ textarea.input-box {
 .banner-info { background: var(--info-soft); color: var(--info); }
 .banner-warn { background: var(--warn-soft); color: #7a4500; }
 .banner-ok { background: var(--ok-soft); color: #0d652d; }
+.banner-ok a { color: #0d652d; }
 .banner-bad { background: var(--bad-soft); color: #9c1f16; }
 
 /* 進度條 */
@@ -730,6 +731,84 @@ textarea.input-box {
 .toast-error {
   background: #b91c1c;
 }
+
+/* Google Drive 存檔狀態與清單 */
+.drive-status {
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  border: 1px solid var(--line);
+  background: #f8f9fa;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+.drive-status.ok { background: var(--ok-soft); border-color: #b7e1c2; color: #0d652d; }
+.drive-status.busy { background: var(--info-soft); border-color: #c2d7fa; color: var(--info); }
+.drive-status.warn { background: var(--warn-soft); border-color: #f6e0a3; color: #7a4500; }
+.drive-status.err { background: var(--bad-soft); border-color: #f5c2be; color: #9c1f16; }
+
+.drive-archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drive-archive-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 11px 13px;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.drive-archive-item .meta-col {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.drive-archive-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 2px;
+  word-break: break-word;
+}
+
+.drive-archive-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.drive-guide summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--info);
+  padding: 4px 0;
+}
+
+.drive-guide ol {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.65;
+}
+
+.btn-drive {
+  background: #137333;
+  border-color: #137333;
+  color: #fff;
+}
+.btn-drive:hover { background: #0d652d; }
 
 @media (max-width: 540px) {
   .grid-2-datetime { grid-template-columns: 1fr; gap: 12px; }

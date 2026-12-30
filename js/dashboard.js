@@ -1,19 +1,32 @@
 /**
- * 承辦商主頁：巡查專案列表、建立專案（選創建日期）、設定 QR 掃碼預設專案
+ * 承辦商主頁：巡查專案列表、建立專案（選創建日期）、設定 QR 掃碼預設專案、顯示 Google Drive 已批核存檔
  */
 (() => {
   const S = window.Store;
+  const DS = window.DriveSync;
   const esc = S.escapeHtml;
   const app = document.getElementById('app');
   const modalRoot = document.getElementById('modalRoot');
 
   let data = S.load();
+  let archiveState = {
+    ...(DS ? DS.getCachedArchive() : { items: [], folderUrl: '' }),
+    loading: false,
+    error: '',
+    mode: ''
+  };
 
   function sortedProjects() {
     return [...data.projects].sort((a, b) =>
       String(b.createdDate || b.createdAt || '').localeCompare(String(a.createdDate || a.createdAt || ''))
       || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
     );
+  }
+
+  function driveUrlForProject(p) {
+    if (p.review && p.review.driveUrl) return p.review.driveUrl;
+    const matched = (archiveState.items || []).find(it => String(it.projectId || '') === String(p.id));
+    return matched ? matched.url : '';
   }
 
   function renderProjectCard(p) {
@@ -24,6 +37,10 @@
     const statusTxt = S.statusLabel(p.status);
     const issueChip = st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '';
     const activeChip = isActive ? '<span class="chip chip-accent">掃碼預設專案</span>' : '';
+    const driveUrl = driveUrlForProject(p);
+    const driveBtn = driveUrl
+      ? `<a class="btn btn-sm btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener">Drive PDF</a>`
+      : '';
     const setActiveBtn = (!isActive && p.status !== 'approved')
       ? `<button type="button" class="btn btn-sm" data-set-active="${esc(p.id)}">設為預設</button>`
       : '';
@@ -48,10 +65,74 @@
             ${activeChip}
           </div>
           <div class="row">
+            ${driveBtn}
             ${setActiveBtn}
             <a class="btn btn-sm" href="project.html?id=${encodeURIComponent(p.id)}">開啟 →</a>
           </div>
         </div>
+      </div>`;
+  }
+
+  function renderArchiveCardHTML() {
+    const configured = DS && DS.isConfigured();
+    const cfg = DS ? DS.getConfig() : { folderUrl: '' };
+    const folderUrl = archiveState.folderUrl || cfg.folderUrl || '';
+    const items = archiveState.items || [];
+
+    const folderBtn = folderUrl
+      ? `<a class="btn btn-sm" href="${esc(folderUrl)}" target="_blank" rel="noopener">開啟 Drive 資料夾</a>`
+      : '';
+    const refreshBtn = configured
+      ? `<button type="button" class="btn btn-sm" data-act="refresh-archive" ${archiveState.loading ? 'disabled' : ''}>${archiveState.loading ? '同步中...' : '重新整理'}</button>`
+      : '';
+
+    let bodyHTML = '';
+    if (!configured && items.length === 0) {
+      bodyHTML = `
+        <p class="sub">
+          尚未連接 Google Drive 自動存檔。管理員可於 <a href="admin.html?view=settings">管理員 → 簽名與設定</a> 貼上部署好的 Apps Script 網址啟用（與 TS8 Manager 相同模式）。
+        </p>`;
+    } else if (archiveState.error && items.length === 0) {
+      bodyHTML = `<div class="drive-status warn">${esc(archiveState.error)}</div>`;
+    } else if (items.length === 0) {
+      bodyHTML = `<p class="sub">${archiveState.loading ? '正在讀取 Google Drive 存檔清單...' : '目前尚未有已批核存檔 PDF。管理員批核專案後，PDF 副本會自動出現在這裡。'}</p>`;
+    } else {
+      bodyHTML = `
+        ${archiveState.error ? `<div class="drive-status warn">${esc(archiveState.error)}</div>` : ''}
+        <div class="drive-archive-list">
+          ${items.map(it => {
+            const doneTxt = (typeof it.done === 'number' && typeof it.total === 'number')
+              ? `<span class="chip ${it.done === it.total ? 'chip-ok' : ''}">${it.done} / ${it.total} 間</span>`
+              : '';
+            const issueTxt = (typeof it.issues === 'number' && it.issues > 0)
+              ? `<span class="chip chip-bad">${it.issues} 項需跟進</span>`
+              : '';
+            return `
+              <div class="drive-archive-item">
+                <div class="meta-col">
+                  <div class="drive-archive-title">${esc(it.projectName || it.fileName || '已批核報表')}</div>
+                  <div class="drive-archive-sub">
+                    ${it.createdDate ? `<span>建立：${esc(S.fmtDateShort(it.createdDate))}</span>` : ''}
+                    ${it.reviewerName ? `<span>批核：${esc(it.reviewerName)}</span>` : ''}
+                    ${it.approvedAt ? `<span>時間：${esc(S.fmtDateTime(it.approvedAt))}</span>` : ''}
+                  </div>
+                  ${(doneTxt || issueTxt) ? `<div class="row" style="margin-top:6px;gap:6px;">${doneTxt}${issueTxt}</div>` : ''}
+                </div>
+                <div class="row">
+                  <a class="btn btn-sm btn-drive" href="${esc(it.url)}" target="_blank" rel="noopener">開啟 Drive PDF</a>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>`;
+    }
+
+    return `
+      <div class="card">
+        <div class="row-between" style="margin-bottom:10px;">
+          <h2 style="margin:0;">已批核存檔（Google Drive）</h2>
+          <div class="row">${refreshBtn}${folderBtn}</div>
+        </div>
+        ${bodyHTML}
       </div>`;
   }
 
@@ -96,6 +177,8 @@
         ${listHTML}
       </div>
 
+      ${renderArchiveCardHTML()}
+
       <div class="card">
         <h2>資料管理</h2>
         <div class="row">
@@ -103,13 +186,27 @@
           <button type="button" class="btn btn-sm" data-act="import">匯入 / 合併資料</button>
           <button type="button" class="btn btn-sm btn-text" data-act="sample">載入示範專案</button>
         </div>
-        <p class="sub" style="margin-top:8px;">資料只儲存在目前裝置的瀏覽器，換手機或電腦前請先匯出 JSON 備份。</p>
+        <p class="sub" style="margin-top:8px;">資料只儲存在目前裝置的瀏覽器，換手機或電腦前請先匯出 JSON 備份；已批核 PDF 存檔清單由 Google Drive 同步。</p>
       </div>
 
       <p class="page-foot">
         <a href="admin.html">管理員入口（審批與簽名）</a> · <a href="report.html?project=sample">預覽示範報表</a>
       </p>
     `;
+  }
+
+  async function refreshArchive() {
+    if (!DS || !DS.isConfigured()) return;
+    archiveState.loading = true;
+    archiveState.error = '';
+    render();
+    const res = await DS.fetchArchive();
+    archiveState.loading = false;
+    archiveState.items = res.items || [];
+    archiveState.folderUrl = res.folderUrl || archiveState.folderUrl || '';
+    archiveState.mode = res.mode || '';
+    archiveState.error = res.ok ? '' : (res.error || '');
+    render();
   }
 
   function openNewProjectModal() {
@@ -191,6 +288,8 @@
 
     if (act === 'new') {
       openNewProjectModal();
+    } else if (act === 'refresh-archive') {
+      refreshArchive();
     } else if (act === 'export') {
       const d = S.todayISO();
       S.download(JSON.stringify(data, null, 2), `pump-room-projects-${d}.json`, 'application/json');
@@ -232,4 +331,7 @@
   });
 
   render();
+  if (DS && DS.isConfigured()) {
+    refreshArchive();
+  }
 })();

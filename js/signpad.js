@@ -170,41 +170,91 @@ window.Sign = (() => {
     return { getValue, setValue, clear, isEmpty };
   }
 
-  function toSVG(sig) {
-    if (!sig || sig.type !== 'strokes' || !Array.isArray(sig.strokes) || sig.strokes.length === 0) {
-      return '';
-    }
+  function getStrokeBounds(sig) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const paths = [];
-    sig.strokes.forEach(st => {
+    const valid = [];
+    (sig.strokes || []).forEach(st => {
       if (!Array.isArray(st) || st.length < 2) return;
-      let d = `M${st[0]},${st[1]}`;
-      if (st[0] < minX) minX = st[0];
-      if (st[0] > maxX) maxX = st[0];
-      if (st[1] < minY) minY = st[1];
-      if (st[1] > maxY) maxY = st[1];
-      if (st.length === 2) {
-        d += `L${st[0] + 0.2},${st[1] + 0.2}`;
-      } else {
-        for (let i = 2; i < st.length; i += 2) {
-          const x = st[i], y = st[i + 1];
-          d += `L${x},${y}`;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
+      valid.push(st);
+      for (let i = 0; i < st.length; i += 2) {
+        const x = st[i], y = st[i + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
-      paths.push(d);
     });
-    if (!paths.length || !Number.isFinite(minX)) return '';
+    if (!valid.length || !Number.isFinite(minX)) return null;
     const pad = 10;
     const x = Math.max(0, Math.floor(minX - pad));
     const y = Math.max(0, Math.floor(minY - pad));
     const w = Math.max(20, Math.ceil(maxX - minX + pad * 2));
     const h = Math.max(20, Math.ceil(maxY - minY + pad * 2));
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}">` +
+    return { valid, x, y, w, h };
+  }
+
+  function toSVG(sig) {
+    if (!sig || sig.type !== 'strokes' || !Array.isArray(sig.strokes) || sig.strokes.length === 0) {
+      return '';
+    }
+    const b = getStrokeBounds(sig);
+    if (!b) return '';
+    const paths = b.valid.map(st => {
+      let d = `M${st[0]},${st[1]}`;
+      if (st.length === 2) {
+        d += `L${st[0] + 0.2},${st[1] + 0.2}`;
+      } else {
+        for (let i = 2; i < st.length; i += 2) {
+          d += `L${st[i]},${st[i + 1]}`;
+        }
+      }
+      return d;
+    });
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.x} ${b.y} ${b.w} ${b.h}" width="${b.w}" height="${b.h}">` +
       `<path d="${paths.join('')}" fill="none" stroke="#111111" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+
+  /**
+   * 轉為透明背景 PNG dataURL（供 html2canvas 產生 PDF 使用，避免 SVG dataURL 污染畫布或漏繪）
+   */
+  function toPngDataURL(sig, targetH = 120) {
+    if (!sig) return '';
+    if (sig.type === 'image') return sig.dataUrl || '';
+    if (sig.type !== 'strokes' || !Array.isArray(sig.strokes) || sig.strokes.length === 0) {
+      return '';
+    }
+    const b = getStrokeBounds(sig);
+    if (!b) return '';
+    const maxW = 420;
+    const scale = Math.min(targetH / b.h, maxW / b.w);
+    const cw = Math.max(24, Math.round(b.w * scale));
+    const ch = Math.max(24, Math.round(b.h * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.translate(-b.x, -b.y);
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    b.valid.forEach(st => {
+      ctx.beginPath();
+      ctx.moveTo(st[0], st[1]);
+      if (st.length === 2) {
+        ctx.lineTo(st[0] + 0.2, st[1] + 0.2);
+      } else {
+        for (let i = 2; i < st.length; i += 2) {
+          ctx.lineTo(st[i], st[i + 1]);
+        }
+      }
+      ctx.stroke();
+    });
+
+    return canvas.toDataURL('image/png');
   }
 
   function toDataURL(sig) {
@@ -244,5 +294,5 @@ window.Sign = (() => {
     });
   }
 
-  return { mount, toSVG, toDataURL, fromFile };
+  return { mount, toSVG, toDataURL, toPngDataURL, fromFile };
 })();
