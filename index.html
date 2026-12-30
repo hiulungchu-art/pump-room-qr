@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#c62828" />
-  <title>消防泵房巡查 · 總覽</title>
+  <title>消防泵房巡查 · 專案管理</title>
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body>
@@ -13,13 +13,13 @@
       <a class="brand" href="index.html"><span class="brand-dot">消</span>消防泵房巡查</a>
       <nav class="row">
         <a class="btn btn-sm" href="qr.html">QR Code</a>
-        <a class="btn btn-sm btn-primary" id="navReport" href="report.html">PDF 報表</a>
+        <a class="btn btn-sm" href="admin.html">管理員入口</a>
       </nav>
     </div>
   </header>
 
   <div class="wrap" id="app"></div>
-
+  <div id="modalRoot"></div>
   <input type="file" id="importFile" accept=".json,application/json" hidden />
 
   <script src="js/rooms.js"></script>

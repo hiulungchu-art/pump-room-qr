@@ -1,162 +1,211 @@
 /**
- * 總覽頁：本輪進度、45 間泵房狀態、歷史記錄（輪次）管理
+ * 承辦商主頁：巡查專案列表、建立專案（選創建日期）、設定 QR 掃碼預設專案
  */
 (() => {
-  const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
   const esc = S.escapeHtml;
   const app = document.getElementById('app');
+  const modalRoot = document.getElementById('modalRoot');
 
   let data = S.load();
-  let round = S.ensureActiveRound(data);
 
-  function fmtDate(iso) {
-    if (!iso) return '';
-    const [, m, d] = iso.split('-');
-    return `${Number(m)}/${Number(d)}`;
+  function sortedProjects() {
+    return [...data.projects].sort((a, b) =>
+      String(b.createdDate || b.createdAt || '').localeCompare(String(a.createdDate || a.createdAt || ''))
+      || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
   }
 
-  function roomItem(room) {
-    const e = round.entries[room.id];
-    const issueCount = e ? (e.checks || []).filter(S.isIssue).length : 0;
-    const cls = e ? (issueCount ? 'issue' : 'done') : '';
-    const where = [room.floor, room.roomType].filter(Boolean).join(' ');
-    const status = e
-      ? `<span class="chip ${issueCount ? 'chip-bad' : 'chip-ok'}">${issueCount ? `${issueCount} 項跟進` : '✓'} ${fmtDate(e.date)} ${esc(e.time)}</span>`
-      : '<span class="chip">未巡查</span>';
+  function renderProjectCard(p) {
+    const st = S.projectStats(p);
+    const pct = Math.round((st.done / st.total) * 100);
+    const isActive = p.id === data.activeProjectId;
+    const statusCls = S.statusClass(p.status);
+    const statusTxt = S.statusLabel(p.status);
+    const issueChip = st.issues > 0 ? `<span class="chip chip-bad">${st.issues} 項需跟進</span>` : '';
+    const activeChip = isActive ? '<span class="chip chip-accent">掃碼預設專案</span>' : '';
+    const setActiveBtn = (!isActive && p.status !== 'approved')
+      ? `<button type="button" class="btn btn-sm" data-set-active="${esc(p.id)}">設為預設</button>`
+      : '';
+
     return `
-      <a class="room-item ${cls}" href="form.html?room=${room.id}">
-        <span class="room-no">${room.id}</span>
-        <span class="room-main">
-          <strong>${esc(room.roomNo)}</strong>
-          <span class="sub" style="display:block;">${esc(room.system)} · ${esc(where)} · Phase ${esc(room.phase.replace(/\n/g, ' '))}</span>
-        </span>
-        ${status}
-      </a>`;
+      <div class="proj-card ${isActive ? 'is-active' : ''}">
+        <a href="project.html?id=${encodeURIComponent(p.id)}" style="text-decoration:none;color:inherit;display:block;">
+          <div class="row-between">
+            <span class="proj-title">${esc(p.name)}</span>
+            <span class="status-badge ${statusCls}">${esc(statusTxt)}</span>
+          </div>
+          <div class="proj-meta">
+            <span>創建日期：${esc(S.fmtDateShort(p.createdDate))}</span>
+            <span>巡查人員：${esc(p.inspector || '-')}</span>
+          </div>
+          <div class="progress"><div style="width:${pct}%"></div></div>
+        </a>
+        <div class="proj-foot">
+          <div class="row">
+            <span class="chip ${st.done === st.total ? 'chip-ok' : ''}">${st.done} / ${st.total} 間</span>
+            ${issueChip}
+            ${activeChip}
+          </div>
+          <div class="row">
+            ${setActiveBtn}
+            <a class="btn btn-sm" href="project.html?id=${encodeURIComponent(p.id)}">開啟 →</a>
+          </div>
+        </div>
+      </div>`;
   }
 
   function render() {
-    const st = S.roundStats(round);
-    const pct = Math.round((st.done / st.total) * 100);
-    document.getElementById('navReport').href = `report.html?round=${encodeURIComponent(round.id)}`;
+    const list = sortedProjects();
+    const activeProj = S.getProject(data, data.activeProjectId);
 
-    const options = data.rounds.map(r => {
-      const s = S.roundStats(r);
-      return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.title)}（${s.done}/${s.total}）</option>`;
-    }).join('');
+    const listHTML = list.length
+      ? list.map(renderProjectCard).join('')
+      : `<div style="text-align:center;padding:28px 12px;color:var(--muted);">
+           <p style="margin:0 0 12px;font-size:15px;">尚未有巡查專案，請先建立第一個專案。</p>
+           <button type="button" class="btn btn-primary" data-act="new">＋ 新增巡查專案</button>
+         </div>`;
 
-    const pagesHTML = CFG.PAGES.map(page => {
-      const done = page.rooms.filter(r => round.entries[r.id]).length;
-      return `
-        <div class="card">
-          <div class="row-between" style="margin-bottom:6px;">
-            <h2 style="margin:0;">第 ${page.pageNo} 頁 · ${esc(page.areaLabel.replace('位置', '').trim())}</h2>
-            <span class="chip ${done === page.rooms.length ? 'chip-ok' : ''}">${done} / ${page.rooms.length}</span>
-          </div>
-          <div class="room-list">${page.rooms.map(roomItem).join('')}</div>
-        </div>`;
-    }).join('');
+    const activeBanner = activeProj
+      ? `<div class="banner banner-info">
+           掃描泵房門口 QR Code（<code>form.html?room=N</code>）後，記錄會自動存入「<b>${esc(activeProj.name)}</b>」。
+         </div>`
+      : '';
 
     app.innerHTML = `
       <div class="card card-head">
-        <h1>香港理工大學消防系統巡查泵房記錄</h1>
-        <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · Fire Protection System Pump House Inspection</p>
-
-        <div class="row" style="margin-top:16px;">
-          <label class="sub" for="roundSel">巡查輪次</label>
-          <select id="roundSel" class="round-select">${options}</select>
-          <button class="btn btn-sm" data-act="new">＋ 新一輪</button>
-          <button class="btn btn-sm btn-text" data-act="rename">改名</button>
-          <button class="btn btn-sm btn-text" data-act="delete">刪除</button>
+        <div class="row-between" style="align-items:flex-start;">
+          <div>
+            <h1>香港理工大學消防泵房巡查</h1>
+            <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · 以專案管理每次 45 間泵房巡查</p>
+          </div>
         </div>
-
-        <div class="stat-grid">
-          <div class="stat"><b>${st.done}</b><span>已巡查</span></div>
-          <div class="stat"><b>${st.total - st.done}</b><span>未巡查</span></div>
-          <div class="stat"><b style="color:${st.issues ? 'var(--bad)' : 'inherit'}">${st.issues}</b><span>需跟進項目</span></div>
-        </div>
-        <div class="progress"><div style="width:${pct}%"></div></div>
-
         <div class="row" style="margin-top:16px;gap:10px;">
-          <a class="btn btn-primary" href="report.html?round=${encodeURIComponent(round.id)}" style="flex:1;">生成 PDF 報表</a>
-          <a class="btn" href="qr.html" style="flex:1;">列印 QR Code</a>
+          <button type="button" class="btn btn-primary" data-act="new" style="flex:1 1 150px;">＋ 新增巡查專案</button>
+          <a class="btn" href="qr.html" style="flex:1 1 130px;">列印 QR Code</a>
         </div>
       </div>
 
-      <div class="banner banner-info">
-        掃描泵房 QR Code 後填寫的記錄，會存入目前選取的輪次「<b>${esc(round.title)}</b>」。
-        資料暫時儲存在這部裝置的瀏覽器內，請用同一部手機巡查全部泵房（或用下方匯出 / 匯入合併）。
-      </div>
+      ${activeBanner}
 
-      ${pagesHTML}
+      <div class="card">
+        <div class="row-between" style="margin-bottom:12px;">
+          <h2 style="margin:0;">巡查專案列表</h2>
+          <span class="sub">共 ${list.length} 個專案</span>
+        </div>
+        ${listHTML}
+      </div>
 
       <div class="card">
         <h2>資料管理</h2>
         <div class="row">
-          <button class="btn btn-sm" data-act="export">匯出全部資料 (JSON)</button>
-          <button class="btn btn-sm" data-act="import">匯入 / 合併資料</button>
-          <button class="btn btn-sm btn-text" data-act="sample">載入原 PDF 示範記錄</button>
+          <button type="button" class="btn btn-sm" data-act="export">匯出全部資料 (JSON)</button>
+          <button type="button" class="btn btn-sm" data-act="import">匯入 / 合併資料</button>
+          <button type="button" class="btn btn-sm btn-text" data-act="sample">載入示範專案</button>
         </div>
+        <p class="sub" style="margin-top:8px;">資料只儲存在目前裝置的瀏覽器，換手機或電腦前請先匯出 JSON 備份。</p>
       </div>
+
+      <p class="page-foot">
+        <a href="admin.html">管理員入口（審批與簽名）</a> · <a href="report.html?project=sample">預覽示範報表</a>
+      </p>
     `;
   }
 
-  app.addEventListener('change', e => {
-    if (e.target.id === 'roundSel') {
-      data.activeRoundId = e.target.value;
+  function openNewProjectModal() {
+    const today = S.todayISO();
+    const defaultName = S.monthTitle(today);
+    const defaultInspector = S.getInspector();
+    let nameEdited = false;
+
+    modalRoot.innerHTML = `
+      <div class="modal-bg" id="newModalBg">
+        <div class="modal" role="dialog" aria-modal="true">
+          <h2>新增巡查專案</h2>
+          <div class="field">
+            <label class="label" for="npDate">創建日期<span class="req">*</span></label>
+            <input class="input input-box" id="npDate" type="date" value="${esc(today)}" />
+          </div>
+          <div class="field">
+            <label class="label" for="npName">專案名稱<span class="req">*</span></label>
+            <input class="input input-box" id="npName" value="${esc(defaultName)}" placeholder="例如：2027年1月 消防泵房巡查" />
+          </div>
+          <div class="field">
+            <label class="label" for="npInspector">預設巡查人員</label>
+            <input class="input input-box" id="npInspector" value="${esc(defaultInspector)}" />
+          </div>
+          <div class="field">
+            <label class="label" for="npOrg">承辦商名稱</label>
+            <input class="input input-box" id="npOrg" value="${esc(S.DEFAULT_CONTRACTOR)}" />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="npCancel">取消</button>
+            <button type="button" class="btn btn-primary" id="npCreate">建立並進入專案</button>
+          </div>
+        </div>
+      </div>`;
+
+    const dateEl = document.getElementById('npDate');
+    const nameEl = document.getElementById('npName');
+
+    nameEl.addEventListener('input', () => { nameEdited = true; });
+    dateEl.addEventListener('input', () => {
+      if (!nameEdited && dateEl.value) {
+        nameEl.value = S.monthTitle(dateEl.value);
+      }
+    });
+
+    const close = () => { modalRoot.innerHTML = ''; };
+    document.getElementById('npCancel').addEventListener('click', close);
+    document.getElementById('newModalBg').addEventListener('click', e => {
+      if (e.target.id === 'newModalBg') close();
+    });
+
+    document.getElementById('npCreate').addEventListener('click', () => {
+      const createdDate = dateEl.value || S.todayISO();
+      const name = nameEl.value.trim() || S.monthTitle(createdDate);
+      const inspector = document.getElementById('npInspector').value.trim() || S.DEFAULT_INSPECTOR;
+      const contractorOrg = document.getElementById('npOrg').value.trim() || S.DEFAULT_CONTRACTOR;
+
+      const p = S.newProject({ name, createdDate, inspector, contractorOrg });
+      data.projects.unshift(p);
+      data.activeProjectId = p.id;
       S.save(data);
-      round = S.getRound(data, data.activeRoundId);
-      render();
-    }
-  });
+      S.setInspector(inspector);
+      location.href = `project.html?id=${encodeURIComponent(p.id)}`;
+    });
+  }
 
   app.addEventListener('click', e => {
-    const el = e.target.closest('[data-act]');
-    if (!el) return;
-    const act = el.dataset.act;
+    const setAct = e.target.closest('[data-set-active]');
+    if (setAct) {
+      S.setActive(data, setAct.dataset.setActive);
+      S.toast('已設為 QR 掃碼預設專案');
+      render();
+      return;
+    }
+
+    const actEl = e.target.closest('[data-act]');
+    if (!actEl) return;
+    const act = actEl.dataset.act;
 
     if (act === 'new') {
-      const title = prompt('新一輪巡查名稱：', S.monthTitle());
-      if (!title) return;
-      const r = S.newRound(title.trim());
-      data.rounds.unshift(r);
-      data.activeRoundId = r.id;
-      S.save(data);
-      round = r;
-      render();
-      S.toast(`已建立「${r.title}」`);
-    } else if (act === 'rename') {
-      const title = prompt('輪次名稱：', round.title);
-      if (!title) return;
-      round.title = title.trim();
-      const y = title.match(/(20\d{2})/);
-      if (y) round.year = y[1];
-      S.save(data);
-      render();
-    } else if (act === 'delete') {
-      if (!confirm(`確定刪除「${round.title}」及其全部巡查記錄？此操作無法復原。`)) return;
-      data.rounds = data.rounds.filter(r => r.id !== round.id);
-      data.activeRoundId = null;
-      round = S.ensureActiveRound(data);
-      S.save(data);
-      render();
+      openNewProjectModal();
     } else if (act === 'export') {
-      const d = new Date().toISOString().slice(0, 10);
-      S.download(JSON.stringify(data, null, 2), `pump-room-data-${d}.json`, 'application/json');
+      const d = S.todayISO();
+      S.download(JSON.stringify(data, null, 2), `pump-room-projects-${d}.json`, 'application/json');
     } else if (act === 'import') {
       document.getElementById('importFile').click();
     } else if (act === 'sample') {
-      if (S.getRound(data, 'round-sample-2026-10')) {
-        data.activeRoundId = 'round-sample-2026-10';
-      } else {
-        const r = S.createSampleRound();
-        data.rounds.push(r);
-        data.activeRoundId = r.id;
+      let existing = S.getProject(data, 'p-sample-2026-10');
+      if (!existing) {
+        existing = S.createSampleProject();
+        data.projects.push(existing);
       }
+      data.activeProjectId = existing.id;
       S.save(data);
-      round = S.getRound(data, data.activeRoundId);
       render();
-      S.toast('已載入原 PDF 示範記錄');
+      S.toast('已載入示範專案（2026年10月）');
     }
   });
 
@@ -166,11 +215,14 @@
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const res = S.mergeImport(data, JSON.parse(reader.result));
+        const res = S.mergeBackup(data, JSON.parse(reader.result));
         data = S.load();
-        round = S.ensureActiveRound(data);
+        if (!data.activeProjectId && data.projects.length) {
+          data.activeProjectId = data.projects[0].id;
+          S.save(data);
+        }
         render();
-        S.toast(`匯入完成：新增 ${res.added} 輪、合併 ${res.merged} 輪`);
+        S.toast(`匯入完成：新增 ${res.added} 個、合併 ${res.merged} 個專案`);
       } catch (err) {
         alert('檔案格式不正確');
       }

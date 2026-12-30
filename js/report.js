@@ -1,45 +1,119 @@
 /**
- * 三頁 A4 橫向 PDF 報表產生頁（將本輪 45 間提交結果彙整成原 PDF 樣式）
+ * 三頁 A4 橫向 PDF 報表頁（支援承辦商專案預覽 ?project=ID 與管理員已簽署列印 ?project=ID&view=admin）
+ * 重要：管理員簽名僅在 view=admin 且已解鎖、且專案已批核時顯示於報表
  */
 (() => {
   const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
+  const AS = window.AdminStore;
+  const Sign = window.Sign;
   const esc = S.escapeHtml;
 
   const params = new URLSearchParams(location.search);
-  let data = S.load();
-  const active = S.ensureActiveRound(data);
-  let round = params.get('round') === 'sample'
-    ? S.createSampleRound()
-    : (S.getRound(data, params.get('round')) || active);
-  const pads = {};
+  const projectParam = params.get('project') || params.get('round');
+  const isAdminView = params.get('view') === 'admin';
 
-  function getReportMeta() {
-    if (!round.report) round.report = JSON.parse(JSON.stringify(S.DEFAULT_REPORT));
-    if (!round.report.pageDates) round.report.pageDates = {};
-    return round.report;
+  const backLink = document.getElementById('backLink');
+  const projTitleLabel = document.getElementById('projTitleLabel');
+  const projStatusBadge = document.getElementById('projStatusBadge');
+  const statusNotice = document.getElementById('statusNotice');
+  const sheetsStack = document.getElementById('sheetsStack');
+
+  let storeData = null;
+  let project = null;
+  let isSampleTemp = false;
+  let adminReviewerSign = null;
+
+  if (isAdminView) {
+    if (!AS.isUnlocked()) {
+      document.getElementById('reportWrap').innerHTML = `
+        <div class="card card-head card-head-admin" style="max-width:480px;margin:30px auto;">
+          <h1>請先解鎖管理員介面</h1>
+          <p class="sub">檢視與列印管理員已簽署報表需要輸入 PIN 解鎖。</p>
+          <p style="margin-top:14px;"><a class="btn btn-dark" href="admin.html">前往管理員登入</a></p>
+        </div>`;
+      sheetsStack.innerHTML = '';
+      backLink.href = 'admin.html';
+      backLink.innerHTML = '<span class="brand-dot brand-dot-admin">管</span>← 返回管理員';
+      document.getElementById('btnToggleSettings').disabled = true;
+      document.getElementById('btnDownloadHtml').disabled = true;
+      document.getElementById('btnPrintPdf').disabled = true;
+      return;
+    }
+
+    storeData = AS.load();
+    project = AS.getProject(storeData, projectParam);
+    backLink.href = project ? `admin.html?review=${encodeURIComponent(project.id)}` : 'admin.html';
+    backLink.innerHTML = '<span class="brand-dot brand-dot-admin">管</span>← 返回審批';
+    if (project && project.adminStatus === 'approved' && project.approval) {
+      const rv = AS.getReviewer(storeData, project.approval.reviewerId);
+      adminReviewerSign = rv ? rv.sign : null;
+    }
+  } else {
+    storeData = S.load();
+    if (projectParam === 'sample') {
+      project = S.createSampleProject();
+      isSampleTemp = true;
+      backLink.href = 'index.html';
+      backLink.innerHTML = '<span class="brand-dot">消</span>← 返回主頁';
+    } else {
+      project = S.resolveProject(storeData, projectParam);
+      backLink.href = project ? `project.html?id=${encodeURIComponent(project.id)}` : 'index.html';
+      backLink.innerHTML = '<span class="brand-dot">消</span>← 返回專案';
+    }
   }
 
-  function renderRoundSelector() {
-    const sel = document.getElementById('roundSel');
-    const list = data.rounds.some(r => r.id === round.id) ? data.rounds : [round, ...data.rounds];
-    sel.innerHTML = list.map(r => {
-      const st = S.roundStats(r);
-      return `<option value="${esc(r.id)}" ${r.id === round.id ? 'selected' : ''}>${esc(r.title)}（${st.done}/${st.total}）</option>`;
-    }).join('');
+  if (!project) {
+    document.getElementById('reportWrap').innerHTML = `
+      <div class="card card-head" style="max-width:480px;margin:30px auto;">
+        <h1>找不到此專案</h1>
+        <p class="sub">請先建立巡查專案，或從收件匣開啟已提交的專案。</p>
+        <p style="margin-top:14px;"><a class="btn btn-primary" href="${isAdminView ? 'admin.html' : 'index.html'}">返回</a></p>
+      </div>`;
+    sheetsStack.innerHTML = '';
+    return;
+  }
+
+  function currentStatus() {
+    return isAdminView ? project.adminStatus : project.status;
+  }
+
+  function saveCurrentStore() {
+    if (isSampleTemp) return;
+    if (isAdminView) AS.save(storeData);
+    else S.save(storeData);
+  }
+
+  function syncHeaderAndNotices() {
+    const st = currentStatus();
+    projTitleLabel.textContent = project.name || '';
+    projStatusBadge.className = `status-badge ${S.statusClass(st)}`;
+    projStatusBadge.textContent = S.statusLabel(st);
+    document.title = `${project.name} · PDF 報表`;
+
+    const stats = S.projectStats(project);
+    const notices = [];
+    if (isSampleTemp) {
+      notices.push(`<div class="banner banner-info">這是 2026年10月 原 PDF 示範資料預覽（不會儲存在裝置）。</div>`);
+    } else if (st !== 'approved') {
+      notices.push(`<div class="banner banner-warn"><strong>此報表尚未批核</strong>（目前狀態：${esc(S.statusLabel(st))}），接收方簽署欄將保持空白。</div>`);
+    } else if (!isAdminView) {
+      notices.push(`<div class="banner banner-ok">此專案已由管理員批核。已簽署 PDF 報表請由管理員端列印提供。</div>`);
+    }
+    if (stats.done === 0) {
+      notices.push(`<div class="banner banner-warn">此專案目前尚未有任何泵房記錄。</div>`);
+    }
+    statusNotice.innerHTML = notices.join('');
   }
 
   function syncSettingsInputs() {
-    const rep = getReportMeta();
-    const derived = S.derivePageDates(round);
-    document.getElementById('setYear').value = round.year || '2026';
-    document.getElementById('setRepOrg').value = rep.reportedByOrg || '';
-    document.getElementById('setRepName').value = rep.reportedByName || '';
-    document.getElementById('setRecvOrg').value = rep.receivedByOrg || '';
-    document.getElementById('setRecvName').value = rep.receivedByName || '';
+    if (!project.report) project.report = { pageDates: {} };
+    if (!project.report.pageDates) project.report.pageDates = {};
+    const derived = S.derivePageDates(project);
+    document.getElementById('setYear').value = project.year || String((project.createdDate || S.todayISO()).slice(0, 4));
 
     [1, 2, 3].forEach(p => {
-      const ov = rep.pageDates[p] || {};
+      const ov = project.report.pageDates[p] || {};
       const mEl = document.getElementById(`p${p}Month`);
       const dEl = document.getElementById(`p${p}Day`);
       mEl.value = ov.month || '';
@@ -47,9 +121,6 @@
       mEl.placeholder = derived[p]?.month || '自動';
       dEl.placeholder = derived[p]?.day || '自動';
     });
-
-    if (pads.reportedBySign) pads.reportedBySign.load(rep.reportedBySign || '');
-    if (pads.receivedBySign) pads.receivedBySign.load(rep.receivedBySign || '');
   }
 
   function buildReadingsHTML(room, entry) {
@@ -108,12 +179,45 @@
       </table>`;
   }
 
+  function buildFooterData() {
+    const company = project.contractorOrg || S.DEFAULT_CONTRACTOR;
+    const repName = project.submission?.name || project.inspector || '';
+    const repSignUrl = Sign.toDataURL(project.submission?.sign);
+
+    const st = currentStatus();
+    let recvOrg = S.DEFAULT_RECV_ORG;
+    let recvName = S.DEFAULT_RECV_NAME;
+    let recvSignHTML = '';
+
+    if (isAdminView && st === 'approved' && project.approval) {
+      recvOrg = project.approval.reviewerOrg || S.DEFAULT_RECV_ORG;
+      recvName = project.approval.reviewerName || S.DEFAULT_RECV_NAME;
+      const imgUrl = Sign.toDataURL(adminReviewerSign);
+      if (imgUrl) {
+        recvSignHTML = `<img class="pdf-sign-img" src="${imgUrl}" alt="Reviewer Signature" />`;
+      }
+    } else if (!isAdminView && st === 'approved' && project.review) {
+      recvOrg = project.review.reviewerOrg || S.DEFAULT_RECV_ORG;
+      recvName = project.review.reviewer || S.DEFAULT_RECV_NAME;
+      const dStr = S.fmtDateShort(project.review.at);
+      recvSignHTML = `<span style="position:absolute;left:calc(100% + 10px);bottom:1px;font-size:6.8pt;color:#166534;white-space:nowrap;">已批核 ${esc(dStr)}</span>`;
+    }
+
+    return {
+      company,
+      repName,
+      repSignHTML: repSignUrl ? `<img class="pdf-sign-img" src="${repSignUrl}" alt="Contractor Signature" />` : '',
+      recvOrg,
+      recvName,
+      recvSignHTML
+    };
+  }
+
   function buildSheetHTML(pageCfg, interactiveLinks) {
-    const rep = getReportMeta();
-    const dates = S.derivePageDates(round);
+    const dates = S.derivePageDates(project);
     const pd = dates[pageCfg.pageNo] || { month: '', day: '' };
-    const year = round.year || '2026';
-    const company = rep.reportedByOrg || S.DEFAULT_REPORT.reportedByOrg;
+    const year = project.year || String((project.createdDate || S.todayISO()).slice(0, 4));
+    const ft = buildFooterData();
 
     // Phase 垂直合併 rowspan
     const spans = {};
@@ -129,13 +233,13 @@
     });
 
     const rows = pageCfg.rooms.map(room => {
-      const entry = round.entries[room.id];
+      const entry = project.entries[room.id];
       const phaseTd = spans[room.id] > 0
         ? `<td class="pdf-cell-phase" rowspan="${spans[room.id]}">${esc(room.phase)}</td>`
         : '';
 
       const idxInner = interactiveLinks
-        ? `<a href="form.html?room=${room.id}&round=${encodeURIComponent(round.id)}" title="點擊修改 #${room.id} ${esc(room.roomNo)}">${room.id}</a>`
+        ? `<a href="form.html?room=${room.id}&project=${encodeURIComponent(project.id)}" title="點擊修改 #${room.id} ${esc(room.roomNo)}">${room.id}</a>`
         : String(room.id);
 
       const roomBot = room.fullBottomLine
@@ -176,9 +280,6 @@
         </tr>`;
     }).join('');
 
-    const repSignImg = rep.reportedBySign ? `<img class="pdf-sign-img" src="${rep.reportedBySign}" alt="Signature" />` : '';
-    const recvSignImg = rep.receivedBySign ? `<img class="pdf-sign-img" src="${rep.receivedBySign}" alt="Signature" />` : '';
-
     return `
       <section class="pdf-sheet pdf-sheet-p${pageCfg.pageNo}">
         <table class="pdf-main-table">
@@ -202,7 +303,7 @@
           <thead>
             <tr>
               <td colspan="6" class="pdf-title-cell">
-                <div class="pdf-company-line">${esc(company)}</div>
+                <div class="pdf-company-line">${esc(ft.company)}</div>
                 <div class="pdf-doc-title-line">
                   <span class="pdf-title-zh">香港理工大學 ${esc(year)} 年消防系統巡查泵房記錄</span><span class="pdf-title-en">Fire Protection System Pump House Inspection Record</span>
                 </div>
@@ -274,13 +375,13 @@
           <div class="pdf-footer-col pdf-footer-left">
             <div class="pdf-footer-row">
               <span class="pdf-footer-label">Reported by:</span>
-              <span class="pdf-footer-org">${esc(company)}</span>
+              <span class="pdf-footer-org">${esc(ft.company)}</span>
             </div>
             <div class="pdf-footer-row">
               <span class="pdf-footer-label"></span>
               <span class="pdf-footer-sign-line">
-                <span>${esc(rep.reportedByName || '')}</span>
-                ${repSignImg}
+                <span>${esc(ft.repName)}</span>
+                ${ft.repSignHTML}
               </span>
             </div>
           </div>
@@ -288,13 +389,13 @@
           <div class="pdf-footer-col pdf-footer-mid">
             <div class="pdf-footer-row">
               <span class="pdf-footer-label">Received by:</span>
-              <span>${esc(rep.receivedByOrg || '香港理工大學職員')}</span>
+              <span>${esc(ft.recvOrg)}</span>
             </div>
             <div class="pdf-footer-row">
               <span class="pdf-footer-label" style="text-align:right;padding-right:6px;">Sign :</span>
               <span class="pdf-footer-sign-line" style="min-width: 175px;">
-                <span>${esc(rep.receivedByName || '')}</span>
-                ${recvSignImg}
+                <span>${esc(ft.recvName)}</span>
+                ${ft.recvSignHTML}
               </span>
             </div>
           </div>
@@ -307,101 +408,14 @@
   }
 
   function renderSheets() {
-    const st = S.roundStats(round);
-    document.getElementById('emptyNotice').classList.toggle('hidden', st.done > 0);
-    document.getElementById('sheetsStack').innerHTML = CFG.PAGES.map(p => buildSheetHTML(p, true)).join('\n');
-    document.title = `${round.title} · PDF 報表`;
+    const allowLinks = !isAdminView && !isSampleTemp;
+    sheetsStack.innerHTML = CFG.PAGES.map(p => buildSheetHTML(p, allowLinks)).join('\n');
+    syncHeaderAndNotices();
   }
 
-  // ==================== 簽名板初始化 ====================
-  function setupPad(canvasId, hintId, clearId, uploadId, key) {
-    const canvas = document.getElementById(canvasId);
-    const hint = document.getElementById(hintId);
-    const ctx = canvas.getContext('2d');
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 2.4;
-    ctx.strokeStyle = '#000';
-
-    let drawing = false;
-    const posOf = e => {
-      const r = canvas.getBoundingClientRect();
-      return { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) };
-    };
-
-    canvas.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      canvas.setPointerCapture(e.pointerId);
-      drawing = true;
-      const p = posOf(e);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x + 0.1, p.y + 0.1);
-      ctx.stroke();
-      hint.classList.add('hidden');
-    });
-
-    canvas.addEventListener('pointermove', e => {
-      if (!drawing) return;
-      e.preventDefault();
-      const p = posOf(e);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
-    });
-
-    const end = () => {
-      if (!drawing) return;
-      drawing = false;
-      getReportMeta()[key] = canvas.toDataURL('image/png');
-      S.save(data);
-      renderSheets();
-    };
-    canvas.addEventListener('pointerup', end);
-    canvas.addEventListener('pointercancel', end);
-
-    function load(dataUrl) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (!dataUrl) { hint.classList.remove('hidden'); return; }
-      const img = new Image();
-      img.onload = () => {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const sc = Math.min(canvas.width / img.width, canvas.height / img.height);
-        const w = img.width * sc;
-        const h = img.height * sc;
-        ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-        hint.classList.add('hidden');
-      };
-      img.src = dataUrl;
-    }
-
-    document.getElementById(clearId).addEventListener('click', () => {
-      getReportMeta()[key] = '';
-      S.save(data);
-      load('');
-      renderSheets();
-    });
-
-    document.getElementById(uploadId).addEventListener('change', e => {
-      const f = e.target.files[0];
-      if (!f) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        getReportMeta()[key] = String(reader.result || '');
-        S.save(data);
-        load(getReportMeta()[key]);
-        renderSheets();
-      };
-      reader.readAsDataURL(f);
-      e.target.value = '';
-    });
-
-    pads[key] = { load };
-  }
-
-  // ==================== 獨立 HTML 匯出（供日後 GitHub 存檔） ====================
   function downloadStandaloneHtml() {
     const sheets = CFG.PAGES.map(p => buildSheetHTML(p, false)).join('\n');
-    const title = `${round.title} 消防系統巡查泵房記錄`;
+    const title = `${project.name} 消防系統巡查泵房記錄`;
     const css = `
       *,*::before,*::after{box-sizing:border-box}
       body{margin:0;background:#e5e7eb;font-family:"Times New Roman","PMingLiU","MingLiU",serif}
@@ -471,7 +485,7 @@
       .pdf-footer-row{display:flex;align-items:flex-end;gap:10px}
       .pdf-footer-label{min-width:68px}.pdf-footer-org{font-weight:700}
       .pdf-footer-sign-line{display:inline-flex;align-items:flex-end;position:relative;min-width:145px;border-bottom:1px solid #000;padding:0 8px 1px 16px;height:18px}
-      .pdf-sign-img{position:absolute;right:-36px;bottom:-4px;max-height:28px;max-width:90px;object-fit:contain}
+      .pdf-sign-img{position:absolute;left:calc(100% + 10px);bottom:-4px;max-height:28px;max-width:90px;object-fit:contain}
       @page{size:A4 landscape;margin:5mm}
       @media print{body{background:#fff!important}.bar{display:none!important}.stage{padding:0!important;gap:0!important;display:block!important}.pdf-sheet{width:287mm!important;height:199mm!important;box-shadow:none!important;margin:0!important}}
     `;
@@ -481,67 +495,32 @@
     S.toast(`已下載 ${safe}.html`);
   }
 
-  // ==================== 綁定事件 ====================
-  document.getElementById('roundSel').addEventListener('change', e => {
-    const r = S.getRound(data, e.target.value);
-    if (!r) return;
-    round = r;
-    history.replaceState(null, '', `report.html?round=${encodeURIComponent(round.id)}`);
-    syncSettingsInputs();
-    renderSheets();
-  });
-
+  // 事件
   const settingsCard = document.getElementById('settingsCard');
   document.getElementById('btnToggleSettings').addEventListener('click', () => settingsCard.classList.toggle('hidden'));
   document.getElementById('btnCloseSettings').addEventListener('click', () => settingsCard.classList.add('hidden'));
   document.getElementById('btnPrintPdf').addEventListener('click', () => window.print());
   document.getElementById('btnDownloadHtml').addEventListener('click', downloadStandaloneHtml);
 
-  document.getElementById('btnLoadSampleFromReport').addEventListener('click', () => {
-    if (!S.getRound(data, 'round-sample-2026-10')) {
-      data.rounds.push(S.createSampleRound());
-    }
-    data.activeRoundId = 'round-sample-2026-10';
-    S.save(data);
-    round = S.getRound(data, 'round-sample-2026-10');
-    renderRoundSelector();
-    syncSettingsInputs();
+  document.getElementById('setYear').addEventListener('input', e => {
+    project.year = e.target.value;
+    saveCurrentStore();
     renderSheets();
-    S.toast('已載入原 PDF 示範記錄');
-  });
-
-  // 設定欄位即時更新
-  const textBindings = [
-    ['setYear', v => { round.year = v; }],
-    ['setRepOrg', v => { getReportMeta().reportedByOrg = v; }],
-    ['setRepName', v => { getReportMeta().reportedByName = v; }],
-    ['setRecvOrg', v => { getReportMeta().receivedByOrg = v; }],
-    ['setRecvName', v => { getReportMeta().receivedByName = v; }]
-  ];
-  textBindings.forEach(([id, fn]) => {
-    document.getElementById(id).addEventListener('input', e => {
-      fn(e.target.value);
-      S.save(data);
-      renderSheets();
-    });
   });
 
   [1, 2, 3].forEach(p => {
     ['Month', 'Day'].forEach(part => {
       document.getElementById(`p${p}${part}`).addEventListener('input', e => {
-        const pd = getReportMeta().pageDates;
-        if (!pd[p]) pd[p] = { month: '', day: '' };
-        pd[p][part.toLowerCase()] = e.target.value;
-        S.save(data);
+        if (!project.report) project.report = { pageDates: {} };
+        if (!project.report.pageDates) project.report.pageDates = {};
+        if (!project.report.pageDates[p]) project.report.pageDates[p] = { month: '', day: '' };
+        project.report.pageDates[p][part.toLowerCase()] = e.target.value;
+        saveCurrentStore();
         renderSheets();
       });
     });
   });
 
-  setupPad('cvsRepSign', 'hintRepSign', 'clrRepSign', 'upRepSign', 'reportedBySign');
-  setupPad('cvsRecvSign', 'hintRecvSign', 'clrRecvSign', 'upRecvSign', 'receivedBySign');
-
-  renderRoundSelector();
   syncSettingsInputs();
   renderSheets();
 })();

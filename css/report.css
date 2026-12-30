@@ -462,7 +462,7 @@
 
 .pdf-sign-img {
   position: absolute;
-  right: -36px;
+  left: calc(100% + 10px);
   bottom: -4px;
   max-height: 28px;
   max-width: 90px;

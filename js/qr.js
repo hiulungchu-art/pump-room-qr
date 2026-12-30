@@ -8,6 +8,7 @@
   const esc = S.escapeHtml;
 
   const BASE_URL_KEY = 'pumpqr_base_url';
+  const DEFAULT_LIVE_URL = 'https://hiulungchu-art.github.io/pump-room-qr/';
   const grid = document.getElementById('qrGrid');
   const baseUrlInput = document.getElementById('baseUrlInput');
   const fileWarn = document.getElementById('fileProtoWarn');
@@ -21,7 +22,7 @@
     if (location.protocol === 'http:' || location.protocol === 'https:') {
       return location.href.replace(/[^/]*(\?.*)?(#.*)?$/, '');
     }
-    return 'https://example.github.io/pump-room/';
+    return DEFAULT_LIVE_URL;
   }
 
   function normalizeBase(raw) {
@@ -36,7 +37,7 @@
       baseUrlInput.value = saved || detectBaseUrl();
       fileWarn.classList.add('hidden');
     } else {
-      baseUrlInput.value = saved || 'https://username.github.io/pump-room/';
+      baseUrlInput.value = saved || DEFAULT_LIVE_URL;
       fileWarn.classList.remove('hidden');
     }
   }
@@ -105,7 +106,6 @@
     updateSummary();
   }
 
-  // 事件
   baseUrlInput.addEventListener('input', () => {
     localStorage.setItem(BASE_URL_KEY, baseUrlInput.value.trim());
     render();

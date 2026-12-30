@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1f2937" />
+  <title>管理員審批 · 消防泵房巡查</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="admin.html"><span class="brand-dot brand-dot-admin">管</span>管理員審批中心</a>
+      <nav class="row" id="adminNav">
+        <a class="btn btn-sm" href="index.html">承辦商主頁</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="wrap wrap-wide" id="app"></div>
+  <div id="modalRoot"></div>
+  <input type="file" id="adminImportFile" accept=".json,application/json" hidden />
+  <input type="file" id="adminBackupFile" accept=".json,application/json" hidden />
+
+  <script src="js/rooms.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/share.js"></script>
+  <script src="js/signpad.js"></script>
+  <script src="js/admin-store.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>
