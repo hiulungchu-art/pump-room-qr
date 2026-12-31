@@ -3,188 +3,187 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#c62828" />
-  <title>泵房 QR Code 列印 · 消防泵房巡查</title>
-  <link rel="stylesheet" href="css/app.css?v=20261230d" />
+  <meta name="theme-color" content="#16213a" />
+  <title>QR 海報 · 消防泵房巡查</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700;900&display=swap" />
+  <link rel="stylesheet" href="css/app.css?v=20261231a" />
   <style>
-    .qr-grid {
+    .poster-page {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
+      grid-template-columns: minmax(0, 520px) minmax(0, 360px);
+      gap: 20px;
+      justify-content: center;
+      max-width: 1000px;
+      margin: 20px auto;
+      padding: 0 12px 48px;
+      align-items: start;
     }
 
-    .qr-card {
-      background: #fff;
-      border: 1.5px dashed #9aa0a6;
-      border-radius: 10px;
-      padding: 12px 10px 10px;
+    .poster {
+      position: relative;
+      aspect-ratio: 210 / 297;
+      background: #fffdf9;
+      border-radius: 22px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
       display: flex;
       flex-direction: column;
       align-items: center;
       text-align: center;
-      position: relative;
-      break-inside: avoid;
-      page-break-inside: avoid;
+      padding: 9% 8% 6%;
+      background-image:
+        radial-gradient(80% 50% at 100% 0%, rgba(240, 138, 60, 0.16), transparent 60%),
+        radial-gradient(70% 45% at 0% 100%, rgba(22, 33, 58, 0.08), transparent 60%);
     }
 
-    .qr-card.unselected {
-      opacity: 0.35;
-    }
-
-    .qr-pick {
+    .poster::before {
+      content: "";
       position: absolute;
-      top: 8px;
-      left: 8px;
-      width: 18px;
-      height: 18px;
-      accent-color: var(--accent);
-      cursor: pointer;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 10px;
+      background: var(--grad-ember);
     }
 
-    .qr-card-top {
+    .poster-eyebrow {
+      font-size: 11px;
+      letter-spacing: 0.22em;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .poster-title {
+      font-family: var(--font-serif);
+      font-weight: 900;
+      font-size: clamp(30px, 7vw, 46px);
+      color: var(--ink);
+      margin: 10px 0 4px;
+      line-height: 1.2;
+    }
+
+    .poster-sub {
+      font-size: 13px;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+
+    .poster-qr {
+      width: 66%;
+      margin: 7% auto 4%;
+      padding: 5%;
+      background: #fff;
+      border-radius: 20px;
+      border: 1px solid var(--line);
+      box-shadow: 0 10px 30px rgba(22, 33, 58, 0.10);
+    }
+
+    .poster-qr svg {
+      display: block;
       width: 100%;
-      border-bottom: 2px solid var(--accent);
-      padding-bottom: 5px;
-      margin-bottom: 8px;
+      height: auto;
     }
 
-    .qr-org {
+    .poster-caption {
+      font-family: var(--font-serif);
+      font-weight: 700;
+      font-size: 18px;
+      color: var(--ink);
+      margin: 4px 0 0;
+    }
+
+    .poster-steps {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: auto;
+      padding-top: 16px;
+      font-size: 12.5px;
+    }
+
+    .poster-steps span {
+      background: var(--paper-2);
+      color: var(--ink);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .poster-foot {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
       font-size: 10.5px;
       color: var(--muted);
-      letter-spacing: 0.2px;
-    }
-
-    .qr-room-title {
-      font-size: 17px;
-      font-weight: 800;
-      color: var(--text);
-      line-height: 1.2;
-      margin-top: 2px;
-    }
-
-    .qr-room-sub {
-      font-size: 12px;
-      color: #3c4043;
-      margin-top: 2px;
-      line-height: 1.25;
-    }
-
-    .qr-svg-box {
-      width: 152px;
-      height: 152px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .qr-svg-box svg {
-      width: 100%;
-      height: 100%;
-      display: block;
-    }
-
-    .qr-footer-note {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--accent);
-      margin-top: 6px;
-    }
-
-    .qr-url-preview {
-      font-size: 10px;
-      color: var(--muted);
-      word-break: break-all;
-      margin-top: 2px;
-      max-width: 100%;
-    }
-
-    .qr-card-actions {
-      margin-top: 8px;
-      display: flex;
-      gap: 6px;
-      width: 100%;
-      justify-content: center;
-    }
-
-    .filter-pills {
-      display: flex;
-      gap: 6px;
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+      margin-top: 14px;
       flex-wrap: wrap;
     }
 
-    .pill-btn {
-      appearance: none;
-      border: 1px solid var(--line);
-      background: #fff;
-      color: var(--muted);
-      font: inherit;
-      font-size: 13px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: 999px;
-      cursor: pointer;
+    .poster-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 14px 0;
     }
 
-    .pill-btn.active {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-    }
-
-    @media (max-width: 760px) {
-      .qr-grid { grid-template-columns: repeat(2, 1fr); }
-    }
-
-    @media (max-width: 480px) {
-      .qr-grid { grid-template-columns: 1fr; }
+    @media (max-width: 860px) {
+      .poster-page {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     @page {
       size: A4 portrait;
-      margin: 8mm;
+      margin: 0;
     }
 
     @media print {
       html, body {
         background: #fff !important;
       }
-      .wrap, .wrap-wide {
-        max-width: none !important;
-        padding: 0 !important;
-        margin: 0 !important;
-      }
-      .qr-grid {
-        grid-template-columns: repeat(3, 1fr) !important;
-        gap: 4mm !important;
-      }
-      .qr-card {
-        border: 1px dashed #666 !important;
-        border-radius: 4px !important;
-        padding: 3.5mm 3mm 3mm !important;
-        height: 66mm !important;
-        justify-content: space-between !important;
-      }
-      .qr-card.unselected {
+      .topbar,
+      .poster-controls {
         display: none !important;
       }
-      .qr-svg-box {
-        width: 36mm !important;
-        height: 36mm !important;
+      .poster-page {
+        display: block;
+        margin: 0;
+        padding: 0;
+        max-width: none;
       }
-      .qr-room-title {
-        font-size: 12pt !important;
+      .poster {
+        width: 210mm;
+        height: 297mm;
+        aspect-ratio: auto;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 28mm 22mm 16mm;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
       }
-      .qr-room-sub {
-        font-size: 8.5pt !important;
+      .poster-title {
+        font-size: 40pt;
       }
-      .qr-org {
-        font-size: 7.5pt !important;
+      .poster-qr {
+        width: 120mm;
       }
-      .qr-footer-note {
-        font-size: 8pt !important;
+      .poster-caption {
+        font-size: 20pt;
       }
-      .qr-url-preview {
-        display: none !important;
+      .poster-steps {
+        font-size: 13pt;
+        gap: 12px;
+      }
+      .poster-foot {
+        font-size: 10pt;
       }
     }
   </style>
@@ -192,57 +191,58 @@
 <body>
   <header class="topbar no-print">
     <div class="topbar-inner">
-      <a class="brand" href="index.html"><span class="brand-dot">消</span>← 返回總覽</a>
-      <div class="row">
-        <button class="btn btn-sm btn-primary" id="btnPrintQr">列印已選 QR 貼紙（A4 直向）</button>
-      </div>
+      <a class="brand" href="index.html"><span class="brand-dot">消</span>← 返回主頁</a>
     </div>
   </header>
 
-  <div class="wrap wrap-wide">
-    <div class="card card-head no-print">
-      <h1>45 間泵房專屬 QR Code</h1>
-      <p class="sub">每個 QR Code 對應一間泵房的獨立手機巡查表單，可整批列印 A4 貼紙貼在泵房門口。</p>
+  <main class="poster-page">
+    <article class="poster" id="poster">
+      <div class="poster-eyebrow">HONG KONG POLYTECHNIC UNIVERSITY</div>
+      <h1 class="poster-title">消防泵房巡查</h1>
+      <div class="poster-sub">Fire Protection System · Pump House Inspection</div>
+      <div class="poster-qr" id="posterQr"></div>
+      <p class="poster-caption">手機掃描即可開始填寫巡查記錄</p>
+      <div class="poster-steps">
+        <span>① 掃描 QR Code</span>
+        <span>② 選擇泵房</span>
+        <span>③ 填寫並提交</span>
+      </div>
+      <div class="poster-foot">
+        <span>RNB Engineering Hong Kong Limited 創基工程</span>
+        <span id="posterUrl"></span>
+      </div>
+    </article>
 
-      <div class="field" style="margin-top:16px;">
-        <label class="label" for="baseUrlInput">
-          網站網址（QR Code 指向的目標）
-          <span class="hint">綁定 GitHub Pages 後填寫，例如 https://你的帳號.github.io/pump-room/</span>
-        </label>
-        <div class="row" style="flex-wrap:nowrap;">
-          <input class="input input-box" id="baseUrlInput" type="url" placeholder="https://username.github.io/repo/" />
-          <button type="button" class="btn btn-sm" id="btnAutoUrl">自動偵測</button>
-        </div>
+    <aside class="card no-print poster-controls">
+      <h2>QR 海報</h2>
+      <p class="sub">只需一張：張貼於泵房區域或交給承辦商，掃描後進入網站主頁，直接點選要巡查的泵房。舊有已張貼的 45 張房間 QR 仍然可用。</p>
+
+      <div class="poster-actions">
+        <button type="button" class="btn btn-primary" id="btnPrintPoster">列印海報（A4）</button>
+        <button type="button" class="btn" id="btnDlSvg">下載 QR SVG</button>
+        <button type="button" class="btn" id="btnCopyUrl">複製網址</button>
+        <a class="btn" id="btnOpenSite" href="index.html">開啟網站</a>
       </div>
 
-      <div id="fileProtoWarn" class="banner banner-warn hidden" style="margin-top:12px;margin-bottom:0;">
-        目前是本機檔案（<code>file://</code>）開啟，手機無法掃描本機路徑。請先輸入未來 GitHub Pages 的網址產生預覽，或直接點每張卡片的「測試表單」體驗掃碼後的填寫畫面。
-      </div>
-    </div>
-
-    <div class="card no-print">
-      <div class="row-between" style="gap:10px;">
-        <div class="filter-pills" id="zoneFilter">
-          <button type="button" class="pill-btn active" data-zone="all">全部 (45)</button>
-          <button type="button" class="pill-btn" data-zone="1">第 1 頁 · 南區 (1–18)</button>
-          <button type="button" class="pill-btn" data-zone="2">第 2 頁 · 北區上 (19–32)</button>
-          <button type="button" class="pill-btn" data-zone="3">第 3 頁 · 北區下 (33–45)</button>
+      <details class="drive-guide">
+        <summary>進階：更改 QR 指向網址</summary>
+        <div class="field" style="margin-top:10px;">
+          <label class="label" for="baseUrlInput">網站網址</label>
+          <div class="row" style="flex-wrap:nowrap;">
+            <input class="input input-box" id="baseUrlInput" type="url" placeholder="https://hiulungchu-art.github.io/pump-room-qr/" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-sm" id="btnAutoUrl">自動偵測</button>
+          </div>
         </div>
-        <div class="row">
-          <input class="input input-box" id="qrSearch" type="search" placeholder="搜尋房號 / Phase..." style="width:180px;font-size:14px;padding:6px 10px;" />
-          <button type="button" class="btn btn-sm" id="btnSelectVisible">全選</button>
-          <button type="button" class="btn btn-sm btn-text" id="btnDeselectVisible">取消全選</button>
+        <div id="fileProtoWarn" class="banner banner-warn hidden" style="margin-top:8px;margin-bottom:0;">
+          目前以本機檔案（<code>file://</code>）開啟，手機無法掃描本機路徑，已自動改用正式網站網址產生 QR。
         </div>
-      </div>
-      <p class="sub" style="margin-top:10px;" id="selectionSummary">已選擇 45 間列印（每頁 A4 約 12 張，共 4 頁）</p>
-    </div>
+      </details>
+    </aside>
+  </main>
 
-    <div class="qr-grid" id="qrGrid"></div>
-  </div>
-
-  <script src="js/rooms.js?v=20261230d"></script>
-  <script src="js/store.js?v=20261230d"></script>
-  <script src="js/qrcode.js?v=20261230d"></script>
-  <script src="js/qr.js?v=20261230d"></script>
+  <script src="js/rooms.js?v=20261231a"></script>
+  <script src="js/store.js?v=20261231a"></script>
+  <script src="js/qrcode.js?v=20261231a"></script>
+  <script src="js/qr.js?v=20261231a"></script>
 </body>
 </html>

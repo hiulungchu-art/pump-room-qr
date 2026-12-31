@@ -2,6 +2,7 @@
  * 承辦商主頁：巡查專案列表、建立專案、自動同步雲端與 Google Drive 已批核存檔
  */
 (() => {
+  const CFG = window.PUMP_ROOM_CONFIG;
   const S = window.Store;
   const DS = window.DriveSync;
   const esc = S.escapeHtml;
@@ -145,9 +146,82 @@
       </div>`;
   }
 
+  function quickCardHTML(p) {
+    if (!p) return '';
+    if (p.status === 'submitted') {
+      return `
+        <div class="banner banner-info">
+          <div class="row-between" style="gap:8px;">
+            <span>「<b>${esc(p.name)}</b>」已提交審批，等待管理員簽署。</span>
+            <a class="btn btn-sm btn-dark" href="admin.html?review=${encodeURIComponent(p.id)}">查看 PDF</a>
+          </div>
+        </div>`;
+    }
+    if (p.status === 'approved') {
+      const driveUrl = driveUrlForProject(p);
+      return `
+        <div class="banner banner-ok">
+          <div class="row-between" style="gap:8px;">
+            <span>「<b>${esc(p.name)}</b>」已批核完成。</span>
+            ${driveUrl ? `<a class="btn btn-sm btn-drive" href="${esc(driveUrl)}" target="_blank" rel="noopener">開啟 Drive PDF</a>` : ''}
+          </div>
+        </div>`;
+    }
+
+    const st = S.projectStats(p);
+    const pct = Math.round((st.done / st.total) * 100);
+    const retBanner = (p.status === 'returned' && p.review?.note)
+      ? `<div class="banner banner-bad" style="margin-top:10px;margin-bottom:0;"><strong>退回說明：</strong>${esc(p.review.note)}</div>`
+      : '';
+
+    const groupsHTML = CFG.PAGES.map(page => {
+      const doneCount = page.rooms.filter(r => p.entries && p.entries[r.id]).length;
+      const tiles = page.rooms.map(room => {
+        const entry = p.entries && p.entries[room.id];
+        const hasIssue = entry && (entry.checks || []).some(S.isIssue);
+        const cls = hasIssue ? 'issue' : (entry ? 'done' : '');
+        return `<a class="room-tile ${cls}" href="form.html?room=${room.id}&project=${encodeURIComponent(p.id)}" title="#${room.id} ${esc(room.roomNo)}"><b>${room.id}</b><span>${esc(room.roomNo)}</span></a>`;
+      }).join('');
+      return `
+        <div class="room-tiles-group">
+          <h3>第 ${page.pageNo} 頁 · ${esc(page.areaLabel.replace('位置', '').trim())}（${doneCount} / ${page.rooms.length}）</h3>
+          <div class="room-tiles">${tiles}</div>
+        </div>`;
+    }).join('');
+
+    return `
+      <div class="card card-head">
+        <div class="row-between" style="align-items:flex-start;">
+          <div>
+            <h2 style="margin-bottom:4px;">繼續巡查</h2>
+            <div style="font-family:var(--font-serif);font-size:18px;font-weight:700;color:var(--ink);">${esc(p.name)}</div>
+            <div class="proj-meta" style="margin:4px 0 8px;">
+              <span>${st.done} / ${st.total} 間已巡查</span>
+              <span>${st.issues} 項需跟進</span>
+            </div>
+          </div>
+          <span class="status-badge ${S.statusClass(p.status)}">${esc(S.statusLabel(p.status))}</span>
+        </div>
+        <div class="progress"><div style="width:${pct}%"></div></div>
+        ${retBanner}
+        ${groupsHTML}
+        <div class="tile-legend">
+          <span class="chip">未巡查</span>
+          <span class="chip chip-ok">已完成</span>
+          <span class="chip chip-bad">需跟進</span>
+        </div>
+        <div class="row" style="margin-top:14px;gap:8px;">
+          <a class="btn btn-sm" href="project.html?id=${encodeURIComponent(p.id)}">開啟專案詳情</a>
+          ${st.done > 0 ? `<a class="btn btn-sm btn-primary" href="project.html?id=${encodeURIComponent(p.id)}">提交審批 →</a>` : ''}
+        </div>
+      </div>`;
+  }
+
   function render() {
     const list = sortedProjects();
     const activeProj = S.getProject(data, data.activeProjectId);
+    const submittedCount = list.filter(p => p.status === 'submitted').length;
+    const approvedCount = list.filter(p => p.status === 'approved').length;
 
     const listHTML = list.length
       ? list.map(renderProjectCard).join('')
@@ -156,28 +230,29 @@
            <button type="button" class="btn btn-primary" data-act="new">＋ 新增巡查專案</button>
          </div>`;
 
-    const activeBanner = activeProj
-      ? `<div class="banner banner-info">
-           掃描泵房門口 QR Code（<code>form.html?room=N</code>）後，記錄會自動存入「<b>${esc(activeProj.name)}</b>」。
-         </div>`
-      : '';
-
     app.innerHTML = `
-      <div class="card card-head">
+      <section class="hero">
         <div class="row-between" style="align-items:flex-start;">
           <div>
-            <h1>香港理工大學消防泵房巡查</h1>
-            <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · 填寫完成提交後直接送交管理員審批</p>
+            <div class="eyebrow">PolyU · Fire Protection System</div>
+            <h1>消防泵房巡查</h1>
+            <p class="sub">RNB Engineering Hong Kong Limited 創基工程 · 掃描 QR 即可填寫，提交後直接送交管理員審批</p>
           </div>
           ${syncPillHTML()}
         </div>
-        <div class="row" style="margin-top:16px;gap:10px;">
-          <button type="button" class="btn btn-primary" data-act="new" style="flex:1 1 150px;">＋ 新增巡查專案</button>
-          <a class="btn" href="qr.html" style="flex:1 1 130px;">列印 QR Code</a>
+        <div class="hero-stats">
+          <div class="hero-stat"><b>${list.length}</b><span>巡查專案</span></div>
+          <div class="hero-stat"><b>${submittedCount}</b><span>待審批</span></div>
+          <div class="hero-stat"><b>${approvedCount}</b><span>已批核</span></div>
         </div>
-      </div>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-primary" data-act="new">＋ 新增巡查專案</button>
+          <a class="btn btn-glass" href="qr.html">QR 海報</a>
+          <a class="btn btn-glass" href="admin.html">管理員審批</a>
+        </div>
+      </section>
 
-      ${activeBanner}
+      ${quickCardHTML(activeProj)}
 
       <div class="card">
         <div class="row-between" style="margin-bottom:12px;">

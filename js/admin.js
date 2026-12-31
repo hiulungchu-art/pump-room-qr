@@ -244,18 +244,24 @@
       </div>` : '';
 
     app.innerHTML = `
-      <div class="card card-head card-head-admin">
+      <section class="hero hero-admin">
         <div class="row-between" style="align-items:flex-start;">
           <div>
+            <div class="eyebrow">Admin · Approval Center</div>
             <h1>管理員審批中心</h1>
             <p class="sub">承辦商填妥並提交後會直接顯示於此，點選專案即可直接檢視完整 3 頁 PDF 並簽名批核。</p>
           </div>
           <div class="row">
             <span id="adminSyncPillWrap">${syncPillHTML()}</span>
-            ${DS.isConfigured() ? `<button type="button" class="btn btn-sm" id="btnAdminRefresh">重新整理</button>` : ''}
+            ${DS.isConfigured() ? `<button type="button" class="btn btn-sm btn-glass" id="btnAdminRefresh">重新整理</button>` : ''}
           </div>
         </div>
-      </div>
+        <div class="hero-stats">
+          <div class="hero-stat"><b>${counts.submitted}</b><span>待審批</span></div>
+          <div class="hero-stat"><b>${counts.approved}</b><span>已批核</span></div>
+          <div class="hero-stat"><b>${counts.all}</b><span>全部</span></div>
+        </div>
+      </section>
 
       ${cloudTipBanner}
 
